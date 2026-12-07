@@ -36,6 +36,39 @@ uv run axle-counter count output/clips --backend yolo --weights yolov8s-worldv2.
 
 # Cross-check camera counts against Bragg fiber counts
 uv run axle-counter compare output/camera_passages.csv output/synth/fbg_passages.csv
+
+# Extract frames, label in browser, and train a custom YOLO11n wheel detector
+uv run axle-counter extract-frames output/clips --out-dir datasets/eu_trains --per-video-max 20
+uv run axle-counter label datasets/eu_trains
+uv run axle-counter train datasets/eu_trains/data.yaml --epochs 35 --batch 16 --workers 2 --device 0 --out-weights models/eu_wheel_v2.pt
+```
+
+## Syncing the Dataset Across Machines (Private Hugging Face Repo)
+
+The `eu_trains` dataset and `models/eu_wheel_v2.pt` are hosted in a private Hugging Face Dataset repo (`serckdavid/axle-counter-eu-trains`) so the GitHub code repo stays lightweight.
+
+### 1. One-time login (per machine)
+```powershell
+uv run --no-project --with huggingface_hub hf auth login
+```
+
+### 2. Pull dataset & model (e.g. on a laptop after `git clone`)
+```powershell
+$env:HF_HUB_DISABLE_XET = '1'
+uv run --no-project --with huggingface_hub python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='serckdavid/axle-counter-eu-trains', repo_type='dataset', local_dir='datasets/eu_trains')"
+```
+
+### 3. Label in the browser
+```powershell
+uv run axle-counter label datasets\eu_trains
+```
+* **Drag empty:** draw box | **Shift+Drag (or `E`):** superpose box | **Drag handles:** resize | **Drag inside:** move
+* **`Ctrl+Z` / `Z`:** undo | **`U`:** undo skip | **`H`:** only `train_wheel` | **`Space` / `D`:** save & next
+
+### 4. Push updated labels back to Hugging Face
+```powershell
+$env:HF_HUB_DISABLE_XET = '1'
+uv run --no-project --with huggingface_hub python -c "from huggingface_hub import HfApi; HfApi().upload_folder(folder_path='datasets/eu_trains', repo_id='serckdavid/axle-counter-eu-trains', repo_type='dataset', ignore_patterns=['train/**', 'valid/**', 'skipped/**', 'data_resolved.yaml', 'models/**'])"
 ```
 
 ## Deploying YOLO to Raspberry Pi 5 (NCNN Export)
