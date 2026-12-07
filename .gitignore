@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+output/
+datasets/
+runs/
+models/
+weights/
+*.pt
+*.onnx
+*_ncnn_model/
+*.mp4
+*.avi

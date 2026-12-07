@@ -1,0 +1,154 @@
+"""Typed data models and YAML configuration loader."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass
+class SourceConfig:
+    uri: str = "output/synth/train_01.mp4"
+    fps: float = 30.0
+    reconnect_delay_seconds: float = 2.0
+
+
+@dataclass
+class RecorderConfig:
+    output_dir: str = "output/clips"
+    pre_roll_seconds: float = 2.0
+    post_roll_seconds: float = 2.0
+    motion_threshold: float = 0.015
+    pixel_diff_threshold: int = 25
+    min_clip_frames: int = 15
+
+
+@dataclass
+class ROIConfig:
+    x_min: float = 0.05
+    x_max: float = 0.95
+    y_min: float = 0.60
+    y_max: float = 0.92
+    line_x: float = 0.50
+
+    def to_pixels(self, width: int, height: int) -> tuple[int, int, int, int, int]:
+        """Return (x1, y1, x2, y2, line_x_px) in pixel coordinates."""
+        x1 = max(0, int(round(self.x_min * width)))
+        y1 = max(0, int(round(self.y_min * height)))
+        x2 = min(width, int(round(self.x_max * width)))
+        y2 = min(height, int(round(self.y_max * height)))
+        line_x_px = int(round(self.line_x * width))
+        return x1, y1, x2, y2, line_x_px
+
+
+@dataclass
+class ClassicalConfig:
+    min_wheel_area: int = 180
+    max_wheel_area: int = 8000
+    min_circularity: float = 0.25
+    min_aspect_ratio: float = 0.45
+    max_aspect_ratio: float = 2.2
+    bg_diff_threshold: int = 28
+
+
+@dataclass
+class YoloConfig:
+    weights: str = "yolov8s-worldv2.pt"
+    confidence: float = 0.25
+    imgsz: int = 640
+    use_roi_crop: bool = False
+    target_classes: list[str] = field(default_factory=list)
+    world_classes: list[str] = field(default_factory=lambda: ["train wheel", "wheel"])
+
+
+@dataclass
+class TrackerConfig:
+    max_match_distance_px: float = 85.0
+    max_missing_frames: int = 6
+    min_frames_between_counts: int = 3
+
+
+@dataclass
+class CounterConfig:
+    backend: str = "classical"
+    output_csv: str = "output/camera_passages.csv"
+    save_debug_video: bool = True
+    debug_video_dir: str = "output/debug"
+    classical: ClassicalConfig = field(default_factory=ClassicalConfig)
+    yolo: YoloConfig = field(default_factory=YoloConfig)
+    tracker: TrackerConfig = field(default_factory=TrackerConfig)
+
+
+@dataclass
+class CompareConfig:
+    tolerance_seconds: float = 15.0
+
+
+@dataclass
+class AppConfig:
+    source: SourceConfig = field(default_factory=SourceConfig)
+    recorder: RecorderConfig = field(default_factory=RecorderConfig)
+    roi: ROIConfig = field(default_factory=ROIConfig)
+    counter: CounterConfig = field(default_factory=CounterConfig)
+    compare: CompareConfig = field(default_factory=CompareConfig)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> AppConfig:
+        raw: dict[str, Any] = {}
+        p = Path(path)
+        if p.exists():
+            raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+
+        src = SourceConfig(**raw.get("source", {}))
+        rec = RecorderConfig(**raw.get("recorder", {}))
+        roi = ROIConfig(**raw.get("roi", {}))
+
+        cnt_raw = dict(raw.get("counter", {}))
+        classical = ClassicalConfig(**cnt_raw.pop("classical", {}))
+        yolo = YoloConfig(**cnt_raw.pop("yolo", {}))
+        tracker = TrackerConfig(**cnt_raw.pop("tracker", {}))
+        cnt = CounterConfig(**cnt_raw, classical=classical, yolo=yolo, tracker=tracker)
+
+        cmp = CompareConfig(**raw.get("compare", {}))
+        return cls(source=src, recorder=rec, roi=roi, counter=cnt, compare=cmp)
+
+
+@dataclass
+class Detection:
+    """Single wheel detection in full-frame pixel coordinates."""
+
+    cx: float
+    cy: float
+    bbox: tuple[int, int, int, int]  # (x1, y1, x2, y2)
+    confidence: float = 1.0
+
+
+@dataclass
+class PassageEvent:
+    """Result of counting axles in a recorded train clip."""
+
+    passage_id: str
+    timestamp_utc: str
+    axle_count: int
+    direction: str  # "L->R", "R->L", or "UNKNOWN"
+    clip_path: str
+    debug_video_path: str = ""
+    backend: str = "classical"
+    duration_seconds: float = 0.0
+    notes: str = ""
+
+
+@dataclass
+class CrossCheckRow:
+    """Matched or unmatched comparison between camera and Bragg fiber (FBG)."""
+
+    status: str  # "MATCH", "MISMATCH", "CAMERA_ONLY", "FBG_ONLY"
+    timestamp_utc: str
+    camera_axles: int | None
+    fbg_axles: int | None
+    time_diff_seconds: float | None
+    clip_path: str = ""
+    debug_video_path: str = ""
