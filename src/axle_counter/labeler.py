@@ -363,8 +363,11 @@ _LABELER_HTML = """<!doctype html>
   button.success:hover { background: #15803d; }
   button.danger { background: #b91c1c; border-color: #991b1b; }
   button.dirty { border-color: #facc15; color: #fde047; }
+  .progress-bar { height: 5px; width: 100%; background: #262e3d; display: flex; overflow: hidden; }
+  .pb-reviewed { background: #22c55e; height: 100%; transition: width 0.2s; }
+  .pb-pre { background: #f59e0b; height: 100%; transition: width 0.2s; }
   main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 10px; position: relative; }
-  canvas { max-width: 100%; max-height: 100%; border: 2px solid #334155; border-radius: 4px; background: #000; }
+  canvas { width: 100%; height: 100%; border: 2px solid #334155; border-radius: 4px; background: #0b0d11; display: block; }
   footer { padding: 7px 14px; background: #1e232b; border-top: 1px solid #2e3542; font-size: 12px; color: #94a3b8; display: flex; justify-content: space-between; gap: 12px; }
   #toast { position: fixed; bottom: 44px; right: 20px; background: #16a34a; color: #fff; padding: 10px 16px; border-radius: 6px; display: none; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.45); z-index: 99; }
 </style>
@@ -409,13 +412,23 @@ _LABELER_HTML = """<!doctype html>
   <button onclick="clearBoxes()">Clear (C)</button>
   <button class="danger" onclick="skipImg()">Skip (S)</button>
   <button id="unskipBtn" onclick="undoSkip()">Undo Skip (U)</button>
+  <button id="zoomBtn" onclick="resetZoom()">1.0x (0)</button>
+  <select id="splitModeSelect" title="Train/Val split mode">
+    <option value="block">Split: block</option>
+    <option value="random">Split: random</option>
+    <option value="group">Split: group</option>
+  </select>
   <button class="success" id="splitBtn" onclick="buildSplit()">Build Split</button>
 </header>
+<div class="progress-bar" title="Green: Reviewed | Amber: Pre-labeled | Grey: Unlabeled">
+  <div class="pb-reviewed" id="pbReviewed" style="width:0%"></div>
+  <div class="pb-pre" id="pbPre" style="width:0%"></div>
+</div>
 <main>
   <canvas id="canvas"></canvas>
 </main>
 <footer>
-  <div><b>Shift+Drag (or E):</b> Draw/superpose &nbsp;|&nbsp; <b>Drag handle:</b> Resize &nbsp;|&nbsp; <b>Drag box:</b> Move &nbsp;|&nbsp; <b>Ctrl+Z / Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip &nbsp;|&nbsp; <b>H:</b> Only train_wheel &nbsp;|&nbsp; <b>Right-click / Del:</b> Delete</div>
+  <div><b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Mid-Drag / Alt+Drag:</b> Pan &nbsp;|&nbsp; <b>0:</b> Reset Zoom &nbsp;|&nbsp; <b>Shift+Drag (E):</b> Superpose &nbsp;|&nbsp; <b>Ctrl+Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip &nbsp;|&nbsp; <b>H:</b> Only train_wheel</div>
   <div id="filename"></div>
 </footer>
 <div id="toast"></div>
@@ -436,7 +449,7 @@ let activeClassId = 0;
 let dirty = false;
 let imgObj = new Image();
 
-// Interaction state: 'none' | 'draw' | 'move' | 'resize'
+// Interaction state: 'none' | 'draw' | 'move' | 'resize' | 'pan'
 let mode = 'none';
 let drawOnlyMode = false;
 let wheelOnlyMode = false;
@@ -445,8 +458,45 @@ let skippedStack = [];
 let resizeHandle = '';
 let startPt = null;
 let currPt = null;
+let hoverPt = null;
 let origBox = null;
 let preDragSnapshot = null;
+
+// Viewport zoom & pan (in canvas CSS pixels)
+let zoom = 1.0;
+let panX = 0;
+let panY = 0;
+let panStartScreen = null;
+let panStartOffset = null;
+
+function fitViewport() {
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(rect.width));
+  canvas.height = Math.max(1, Math.round(rect.height));
+}
+
+function getBaseFit() {
+  if (!imgObj.naturalWidth || !imgObj.naturalHeight) return {scale: 1, ox: 0, oy: 0};
+  const baseScale = Math.min(canvas.width / imgObj.naturalWidth, canvas.height / imgObj.naturalHeight);
+  const effScale = baseScale * zoom;
+  const ox = (canvas.width - imgObj.naturalWidth * effScale) / 2 + panX;
+  const oy = (canvas.height - imgObj.naturalHeight * effScale) / 2 + panY;
+  return {scale: effScale, ox, oy};
+}
+
+function resetZoom() {
+  zoom = 1.0;
+  panX = 0;
+  panY = 0;
+  const btn = document.getElementById('zoomBtn');
+  if (btn) btn.textContent = '1.0x (0)';
+  redraw();
+}
+
+window.addEventListener('resize', () => {
+  fitViewport();
+  redraw();
+});
 
 function cloneBoxes(arr) {
   return arr.map(b => ({...b}));
@@ -573,7 +623,9 @@ function populateSplitsAndClasses() {
   });
   activeClassId = 0;
   classSelect.value = '0';
-  document.getElementById('splitBtn').style.display = activeSplit === 'raw' ? 'inline-block' : 'none';
+  const showRaw = activeSplit === 'raw' ? 'inline-block' : 'none';
+  document.getElementById('splitBtn').style.display = showRaw;
+  document.getElementById('splitModeSelect').style.display = showRaw;
 }
 
 async function onDatasetChange() {
@@ -586,7 +638,9 @@ async function onDatasetChange() {
 async function onSplitChange() {
   if (dirty) await saveCurrent(false);
   activeSplit = document.getElementById('splitSelect').value;
-  document.getElementById('splitBtn').style.display = activeSplit === 'raw' ? 'inline-block' : 'none';
+  const showRaw = activeSplit === 'raw' ? 'inline-block' : 'none';
+  document.getElementById('splitBtn').style.display = showRaw;
+  document.getElementById('splitModeSelect').style.display = showRaw;
   await loadSplitImages(true);
 }
 
@@ -667,8 +721,12 @@ async function loadCurrent() {
 
   imgObj = new Image();
   imgObj.onload = () => {
-    canvas.width = imgObj.naturalWidth;
-    canvas.height = imgObj.naturalHeight;
+    fitViewport();
+    zoom = 1.0;
+    panX = 0;
+    panY = 0;
+    const zbtn = document.getElementById('zoomBtn');
+    if (zbtn) zbtn.textContent = '1.0x (0)';
     redraw();
   };
   imgObj.src = `/image?dataset=${encodeURIComponent(activeDataset)}&split=${encodeURIComponent(activeSplit)}&name=${encodeURIComponent(item.name)}&t=${Date.now()}`;
@@ -679,6 +737,12 @@ function updateStatus() {
   const preCount = allImages.filter(x => x.prelabeled).length;
   const reviewedCount = allImages.filter(x => x.labeled && !x.prelabeled).length;
   const newCount = allImages.filter(x => !x.labeled).length;
+  const total = Math.max(1, allImages.length);
+  const pbRev = document.getElementById('pbReviewed');
+  const pbPre = document.getElementById('pbPre');
+  if (pbRev) pbRev.style.width = `${(100 * reviewedCount / total).toFixed(1)}%`;
+  if (pbPre) pbPre.style.width = `${(100 * preCount / total).toFixed(1)}%`;
+
   const fSel = document.getElementById('filterSelect');
   if (fSel && fSel.options.length >= 4) {
     fSel.options[0].textContent = `All (${allImages.length})`;
@@ -693,8 +757,8 @@ function updateStatus() {
 }
 
 function getScaleFactor() {
-  const rect = canvas.getBoundingClientRect();
-  return rect.width > 0 ? canvas.width / rect.width : 1;
+  const {scale} = getBaseFit();
+  return scale > 0 ? 1.0 / scale : 1.0;
 }
 
 function getHandles(b) {
@@ -740,14 +804,20 @@ function hitTest(pt) {
 }
 
 function redraw() {
-  if (!canvas.width || !canvas.height) return;
+  if (!canvas.width || !canvas.height || !imgObj.naturalWidth) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const {scale, ox, oy} = getBaseFit();
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+
   ctx.drawImage(imgObj, 0, 0);
 
-  const sf = getScaleFactor();
-  const lw = Math.max(2, Math.round(2 * sf));
-  const hSize = Math.max(5, Math.round(5 * sf));
-  const fontSize = Math.max(12, Math.round(13 * sf));
+  const sf = 1.0 / Math.max(0.05, scale);
+  const lw = Math.max(1.5 * sf, 1);
+  const hSize = Math.max(4.5 * sf, 2);
+  const fontSize = Math.max(12 * sf, 6);
   ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
 
   boxes.forEach((b, i) => {
@@ -775,7 +845,7 @@ function redraw() {
       const handles = getHandles(b);
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = Math.max(1, Math.round(1.2 * sf));
+      ctx.lineWidth = Math.max(1 * sf, 0.5);
       for (const hp of Object.values(handles)) {
         ctx.fillRect(hp.x - hSize, hp.y - hSize, hSize * 2, hSize * 2);
         ctx.strokeRect(hp.x - hSize, hp.y - hSize, hSize * 2, hSize * 2);
@@ -790,21 +860,84 @@ function redraw() {
     ctx.strokeStyle = '#facc15';
     ctx.strokeRect(x1, y1, w, h);
   }
+
+  // Full-frame crosshair guides following cursor
+  if (hoverPt && mode !== 'pan') {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+    ctx.lineWidth = Math.max(1 * sf, 0.5);
+    ctx.setLineDash([6 * sf, 4 * sf]);
+    ctx.beginPath();
+    ctx.moveTo(0, hoverPt.y);
+    ctx.lineTo(imgObj.naturalWidth, hoverPt.y);
+    ctx.moveTo(hoverPt.x, 0);
+    ctx.lineTo(hoverPt.x, imgObj.naturalHeight);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
   updateStatus();
 }
 
 function toImgCoords(e) {
   const rect = canvas.getBoundingClientRect();
-  const sx = canvas.width / rect.width;
-  const sy = canvas.height / rect.height;
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const {scale, ox, oy} = getBaseFit();
+  const ix = (sx - ox) / Math.max(0.05, scale);
+  const iy = (sy - oy) / Math.max(0.05, scale);
   return {
-    x: Math.max(0, Math.min(canvas.width, Math.round((e.clientX - rect.left) * sx))),
-    y: Math.max(0, Math.min(canvas.height, Math.round((e.clientY - rect.top) * sy))),
+    x: Math.max(0, Math.min(imgObj.naturalWidth || 0, Math.round(ix))),
+    y: Math.max(0, Math.min(imgObj.naturalHeight || 0, Math.round(iy))),
   };
 }
 
+canvas.addEventListener('wheel', (e) => {
+  if (!imgObj.naturalWidth) return;
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const before = getBaseFit();
+  const imgX = (mx - before.ox) / before.scale;
+  const imgY = (my - before.oy) / before.scale;
+
+  const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+  zoom = Math.max(1.0, Math.min(6.0, zoom * factor));
+  if (zoom <= 1.01) {
+    zoom = 1.0;
+    panX = 0;
+    panY = 0;
+  } else {
+    const baseScale = Math.min(canvas.width / imgObj.naturalWidth, canvas.height / imgObj.naturalHeight);
+    const newScale = baseScale * zoom;
+    const centeredOx = (canvas.width - imgObj.naturalWidth * newScale) / 2;
+    const centeredOy = (canvas.height - imgObj.naturalHeight * newScale) / 2;
+    panX = (mx - imgX * newScale) - centeredOx;
+    panY = (my - imgY * newScale) - centeredOy;
+  }
+  const btn = document.getElementById('zoomBtn');
+  if (btn) btn.textContent = `${zoom.toFixed(1)}x (0)`;
+  redraw();
+}, {passive: false});
+
+canvas.addEventListener('mouseleave', () => {
+  hoverPt = null;
+  redraw();
+});
+
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button !== 0 || !viewImages[idx]) return;
+  if (!viewImages[idx]) return;
+  if (e.button === 1 || (e.button === 0 && e.altKey)) {
+    e.preventDefault();
+    mode = 'pan';
+    panStartScreen = {x: e.clientX, y: e.clientY};
+    panStartOffset = {x: panX, y: panY};
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  if (e.button !== 0) return;
   const pt = toImgCoords(e);
   startPt = pt;
   currPt = pt;
@@ -839,9 +972,17 @@ canvas.addEventListener('mousedown', (e) => {
 
 canvas.addEventListener('mousemove', (e) => {
   if (!viewImages[idx]) return;
+  if (mode === 'pan' && panStartScreen && panStartOffset) {
+    panX = panStartOffset.x + (e.clientX - panStartScreen.x);
+    panY = panStartOffset.y + (e.clientY - panStartScreen.y);
+    redraw();
+    return;
+  }
   const pt = toImgCoords(e);
+  hoverPt = pt;
   if (mode === 'none') {
     canvas.style.cursor = (drawOnlyMode || e.shiftKey) ? 'crosshair' : hitTest(pt).cursor;
+    redraw();
     return;
   }
   currPt = pt;
@@ -858,8 +999,8 @@ canvas.addEventListener('mousemove', (e) => {
     const dy = pt.y - startPt.y;
     const bw = origBox.x2 - origBox.x1;
     const bh = origBox.y2 - origBox.y1;
-    const nx1 = Math.max(0, Math.min(canvas.width - bw, origBox.x1 + dx));
-    const ny1 = Math.max(0, Math.min(canvas.height - bh, origBox.y1 + dy));
+    const nx1 = Math.max(0, Math.min(imgObj.naturalWidth - bw, origBox.x1 + dx));
+    const ny1 = Math.max(0, Math.min(imgObj.naturalHeight - bh, origBox.y1 + dy));
     boxes[selectedIdx] = {x1: nx1, y1: ny1, x2: nx1 + bw, y2: ny1 + bh, class_id: origBox.class_id};
     if (dx !== 0 || dy !== 0) markDirty(true);
   }
@@ -867,6 +1008,13 @@ canvas.addEventListener('mousemove', (e) => {
 });
 
 window.addEventListener('mouseup', (e) => {
+  if (mode === 'pan') {
+    mode = 'none';
+    panStartScreen = null;
+    panStartOffset = null;
+    canvas.style.cursor = 'crosshair';
+    return;
+  }
   if (e.button !== 0 || mode === 'none') return;
   if (mode === 'draw' && startPt && currPt) {
     const x1 = Math.min(startPt.x, currPt.x), y1 = Math.min(startPt.y, currPt.y);
@@ -924,7 +1072,7 @@ canvas.addEventListener('contextmenu', (e) => {
 
 async function saveCurrent(showToast=false) {
   const item = viewImages[idx];
-  if (!item || !canvas.width || !canvas.height) return;
+  if (!item || !imgObj.naturalWidth || !imgObj.naturalHeight) return;
   await fetch('/api/labels', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -932,8 +1080,8 @@ async function saveCurrent(showToast=false) {
       dataset: activeDataset,
       split: activeSplit,
       name: item.name,
-      width: canvas.width,
-      height: canvas.height,
+      width: imgObj.naturalWidth,
+      height: imgObj.naturalHeight,
       boxes,
     }),
   });
@@ -1023,14 +1171,15 @@ async function undoSkip() {
 }
 async function buildSplit() {
   await saveCurrent(false);
+  const chosenMode = document.getElementById('splitModeSelect').value || 'block';
   const res = await fetch('/api/split', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({dataset: activeDataset}),
+    body: JSON.stringify({dataset: activeDataset, split_mode: chosenMode}),
   });
   const data = await res.json();
   if (data.ok) {
-    toast(`Split built: ${data.train} train / ${data.valid} valid -> data.yaml`);
+    toast(`Split (${chosenMode}) built: ${data.train} train / ${data.valid} valid -> data.yaml`);
     // Refresh dataset splits so train/valid appear in dropdown
     const dsRes = await fetch('/api/datasets');
     const dsData = await dsRes.json();
@@ -1064,6 +1213,8 @@ window.addEventListener('keydown', (e) => {
     toggleDrawMode();
   } else if (e.key === 'u' || e.key === 'U') {
     undoSkip();
+  } else if (e.key === '0') {
+    resetZoom();
   } else if (e.key === 's' || e.key === 'S') {
     skipImg();
   } else if (e.key >= '1' && e.key <= '9') {
@@ -1330,6 +1481,7 @@ def create_labeler_server(
 
             if parsed.path == "/api/split":
                 ds_name = payload.get("dataset", initial_dataset)
+                req_mode = str(payload.get("split_mode", split_mode) or split_mode)
                 if ds_name not in datasets:
                     self._send_json({"ok": False, "error": "Unknown dataset"}, status=400)
                     return
@@ -1338,9 +1490,9 @@ def create_labeler_server(
                         datasets[ds_name].root,
                         val_ratio=val_ratio,
                         class_name=class_name,
-                        split_mode=split_mode,
+                        split_mode=req_mode,
                     )
-                    self._send_json({"ok": True, "train": n_tr, "valid": n_va, "data_yaml": str(data_yaml)})
+                    self._send_json({"ok": True, "train": n_tr, "valid": n_va, "split_mode": req_mode, "data_yaml": str(data_yaml)})
                 except Exception as exc:
                     self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
