@@ -12,3 +12,4 @@ weights/
 *_ncnn_model/
 *.mp4
 *.avi
+web/node_modules/

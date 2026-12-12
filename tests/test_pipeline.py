@@ -273,7 +273,9 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         from urllib.parse import quote
 
         with opener.open(f"{base}/audit") as r:
-            assert b"Audit Report" in r.read()
+            audit_html = r.read()
+            assert b"Axle Counter Studio" in audit_html
+            assert b'<div id="root"></div>' in audit_html
         with opener.open(
             f"{base}/api/audit?camera_csv={quote(str(cam_csv))}&fbg_csv={quote(str(fbg_csv))}&tolerance=15"
         ) as r:
@@ -283,9 +285,17 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         assert audit_data["summary"]["mismatches"] == 1
         assert audit_data["summary"]["match_rate_percent"] == 50.0
 
-        # Verify unified Studio /roi tab and /api/health endpoint
+        # Verify unified Studio /roi tab, static JS asset serving, and /api/health endpoint
         with opener.open(f"{base}/roi") as r:
-            assert b"ROI Picker" in r.read()
+            roi_html = r.read()
+            assert b"Axle Counter Studio" in roi_html
+        import re
+
+        m = re.search(rb'src="(/assets/[^"]+\.js)"', roi_html)
+        assert m is not None
+        with opener.open(f"{base}{m.group(1).decode('utf-8')}") as r:
+            assert r.status == 200
+            assert len(r.read()) > 1000
         with opener.open(f"{base}/api/health") as r:
             health_data = json.loads(r.read().decode("utf-8"))
         assert "exists" in health_data
