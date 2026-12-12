@@ -407,6 +407,11 @@ _LABELER_HTML = """<!doctype html>
   .stage { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
   .canvas-wrap { flex: 1; padding: 10px; min-height: 0; position: relative; }
   canvas { width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 8px; background: #090b0f; display: block; }
+  .loading-overlay { position: absolute; inset: 10px; background: rgba(15, 19, 24, 0.76); backdrop-filter: blur(2px); border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; z-index: 20; transition: opacity 0.15s; }
+  .loading-overlay.hidden { display: none; }
+  .spinner { width: 34px; height: 34px; border: 3px solid rgba(56, 189, 248, 0.22); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.75s linear infinite; }
+  .loading-text { font-size: 13px; font-weight: 600; color: var(--text); letter-spacing: 0.01em; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   footer { padding: 7px 14px; background: var(--surface); border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-shrink: 0; }
   #toast { position: fixed; bottom: 42px; right: 20px; background: var(--success); color: #fff; padding: 10px 16px; border-radius: 8px; display: none; font-weight: 600; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); z-index: 99; }
 </style>
@@ -500,6 +505,10 @@ _LABELER_HTML = """<!doctype html>
   <div class="stage">
     <div class="canvas-wrap">
       <canvas id="canvas"></canvas>
+      <div id="loadingOverlay" class="loading-overlay">
+        <div class="spinner"></div>
+        <div id="loadingText" class="loading-text">Loading Studio...</div>
+      </div>
     </div>
     <footer>
       <div><b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Mid/Alt+Drag:</b> Pan &nbsp;|&nbsp; <b>Shift+Drag (E):</b> Superpose &nbsp;|&nbsp; <b>Handles:</b> Resize &nbsp;|&nbsp; <b>Ctrl+Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip</div>
@@ -657,22 +666,36 @@ function markDirty(val) {
   btn.classList.toggle('dirty', dirty);
 }
 
+function setLoading(show, msg='Loading...') {
+  const el = document.getElementById('loadingOverlay');
+  const txt = document.getElementById('loadingText');
+  if (!el) return;
+  if (txt && msg) txt.textContent = msg;
+  el.classList.toggle('hidden', !show);
+}
+
 async function init() {
-  const res = await fetch('/api/datasets');
-  const data = await res.json();
-  datasets = data.datasets || {};
-  const dsSelect = document.getElementById('dsSelect');
-  dsSelect.innerHTML = '';
-  for (const name of Object.keys(datasets)) {
-    const opt = document.createElement('option');
-    opt.value = name;
-    opt.textContent = name;
-    dsSelect.appendChild(opt);
+  setLoading(true, 'Loading datasets...');
+  try {
+    const res = await fetch('/api/datasets');
+    const data = await res.json();
+    datasets = data.datasets || {};
+    const dsSelect = document.getElementById('dsSelect');
+    dsSelect.innerHTML = '';
+    for (const name of Object.keys(datasets)) {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      dsSelect.appendChild(opt);
+    }
+    activeDataset = data.initial_dataset || Object.keys(datasets)[0] || '';
+    dsSelect.value = activeDataset;
+    populateSplitsAndClasses();
+    await loadSplitImages(true);
+  } catch (e) {
+    setLoading(false);
+    toast('Failed to initialize Studio', '#b91c1c');
   }
-  activeDataset = data.initial_dataset || Object.keys(datasets)[0] || '';
-  dsSelect.value = activeDataset;
-  populateSplitsAndClasses();
-  await loadSplitImages(true);
 }
 
 function populateSplitsAndClasses() {
@@ -719,6 +742,7 @@ async function onSplitChange() {
 }
 
 async function loadSplitImages(jumpToFirstUnlabeled=false, selectName=null) {
+  setLoading(true, `Loading ${activeDataset}/${activeSplit}...`);
   const url = `/api/list?dataset=${encodeURIComponent(activeDataset)}&split=${encodeURIComponent(activeSplit)}`;
   const res = await fetch(url);
   const data = await res.json();
@@ -748,6 +772,7 @@ async function applyFilter(jumpToFirstUnlabeled=false, selectName=null) {
     selectedIdx = -1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     updateStatus();
+    setLoading(false);
     return;
   }
 
@@ -783,7 +808,8 @@ function onClassChange() {
 
 async function loadCurrent() {
   const item = viewImages[idx];
-  if (!item) return;
+  if (!item) { setLoading(false); return; }
+  setLoading(true, `Loading ${item.name}...`);
   document.getElementById('frameSelect').value = String(idx);
   const url = `/api/labels?dataset=${encodeURIComponent(activeDataset)}&split=${encodeURIComponent(activeSplit)}&name=${encodeURIComponent(item.name)}`;
   const res = await fetch(url);
@@ -802,6 +828,11 @@ async function loadCurrent() {
     const zbtn = document.getElementById('zoomBtn');
     if (zbtn) zbtn.textContent = '1.0x (0)';
     redraw();
+    setLoading(false);
+  };
+  imgObj.onerror = () => {
+    setLoading(false);
+    toast(`Failed to load ${item.name}`, '#b91c1c');
   };
   imgObj.src = `/image?dataset=${encodeURIComponent(activeDataset)}&split=${encodeURIComponent(activeSplit)}&name=${encodeURIComponent(item.name)}&t=${Date.now()}`;
   updateStatus();
@@ -1246,24 +1277,29 @@ async function undoSkip() {
 async function buildSplit() {
   await saveCurrent(false);
   const chosenMode = document.getElementById('splitModeSelect').value || 'block';
-  const res = await fetch('/api/split', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({dataset: activeDataset, split_mode: chosenMode}),
-  });
-  const data = await res.json();
-  if (data.ok) {
-    toast(`Split (${chosenMode}) built: ${data.train} train / ${data.valid} valid -> data.yaml`);
-    // Refresh dataset splits so train/valid appear in dropdown
-    const dsRes = await fetch('/api/datasets');
-    const dsData = await dsRes.json();
-    datasets = dsData.datasets || datasets;
-    const prevSplit = activeSplit;
-    populateSplitsAndClasses();
-    activeSplit = prevSplit;
-    document.getElementById('splitSelect').value = activeSplit;
-  } else {
-    toast(data.error || 'Error building split', '#b91c1c');
+  setLoading(true, `Building ${chosenMode} train/val split...`);
+  try {
+    const res = await fetch('/api/split', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({dataset: activeDataset, split_mode: chosenMode}),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      toast(`Split (${chosenMode}) built: ${data.train} train / ${data.valid} valid -> data.yaml`);
+      // Refresh dataset splits so train/valid appear in dropdown
+      const dsRes = await fetch('/api/datasets');
+      const dsData = await dsRes.json();
+      datasets = dsData.datasets || datasets;
+      const prevSplit = activeSplit;
+      populateSplitsAndClasses();
+      activeSplit = prevSplit;
+      document.getElementById('splitSelect').value = activeSplit;
+    } else {
+      toast(data.error || 'Error building split', '#b91c1c');
+    }
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -1364,6 +1400,11 @@ _AUDIT_HTML = """<!doctype html>
   #playerWrap { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: none; }
   #playerWrap h3 { margin: 0 0 10px 0; font-size: 14px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
   video { width: 100%; max-height: 520px; background: #000; border-radius: 6px; }
+  .loading-overlay { position: fixed; inset: 0; background: rgba(15, 19, 24, 0.72); backdrop-filter: blur(2px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; z-index: 100; }
+  .loading-overlay.hidden { display: none; }
+  .spinner { width: 34px; height: 34px; border: 3px solid rgba(56, 189, 248, 0.22); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.75s linear infinite; }
+  .loading-text { font-size: 13px; font-weight: 600; color: var(--text); }
+  @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -1433,6 +1474,10 @@ _AUDIT_HTML = """<!doctype html>
     <video id="auditVideo" controls preload="metadata"></video>
   </div>
 </main>
+<div id="loadingOverlay" class="loading-overlay">
+  <div class="spinner"></div>
+  <div id="loadingText" class="loading-text">Loading Audit Report...</div>
+</div>
 <script>
 let allRows = [];
 let activeFilter = 'all';
@@ -1525,7 +1570,16 @@ async function loadHealth() {
   } catch (_) {}
 }
 
+function setLoading(show, msg='Loading...') {
+  const el = document.getElementById('loadingOverlay');
+  const txt = document.getElementById('loadingText');
+  if (!el) return;
+  if (txt && msg) txt.textContent = msg;
+  el.classList.toggle('hidden', !show);
+}
+
 async function loadAudit() {
+  setLoading(true, 'Running cross-check...');
   loadHealth();
   const cam = document.getElementById('camCsv').value.trim();
   const fbg = document.getElementById('fbgCsv').value.trim();
@@ -1554,6 +1608,8 @@ async function loadAudit() {
   } catch (e) {
     errBox.textContent = String(e);
     errBox.style.display = 'block';
+  } finally {
+    setLoading(false);
   }
 }
 
@@ -2071,8 +2127,13 @@ _ROI_PICKER_HTML = """<!doctype html>
   button.success { background: var(--success); border-color: #15803d; color: #fff; font-weight: 600; }
   button.success:hover { background: #15803d; }
   input[type=range] { width: 220px; accent-color: var(--accent); }
-  main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 12px; }
+  main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 12px; position: relative; }
   canvas { max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; background: #090b0f; }
+  .loading-overlay { position: absolute; inset: 12px; background: rgba(15, 19, 24, 0.76); backdrop-filter: blur(2px); border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; z-index: 20; }
+  .loading-overlay.hidden { display: none; }
+  .spinner { width: 34px; height: 34px; border: 3px solid rgba(56, 189, 248, 0.22); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.75s linear infinite; }
+  .loading-text { font-size: 13px; font-weight: 600; color: var(--text); }
+  @keyframes spin { to { transform: rotate(360deg); } }
   footer { padding: 8px 16px; background: var(--surface); border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
   code { color: #fde047; }
   #toast { position: fixed; bottom: 44px; right: 20px; background: var(--success); color: #fff; padding: 10px 16px; border-radius: 8px; display: none; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }
@@ -2100,6 +2161,10 @@ _ROI_PICKER_HTML = """<!doctype html>
 </div>
 <main>
   <canvas id="canvas"></canvas>
+  <div id="loadingOverlay" class="loading-overlay">
+    <div class="spinner"></div>
+    <div id="loadingText" class="loading-text">Loading ROI Picker...</div>
+  </div>
 </main>
 <footer>
   <div><b>Drag white handles:</b> Resize ROI edges &nbsp;|&nbsp; <b>Drag yellow line (or Right-Click):</b> Move counting line &nbsp;|&nbsp; <b>Drag empty:</b> New ROI &nbsp;|&nbsp; <b>P / N:</b> Step frame</div>
@@ -2249,7 +2314,16 @@ function redraw() {
     `<code>y_min=${nr.y_min}, y_max=${nr.y_max}, line_x=${nr.line_x} (±${hpx}px)</code> &nbsp;(--roi-y ${nr.y_min},${nr.y_max})`;
 }
 
+function setLoading(show, msg='Loading...') {
+  const el = document.getElementById('loadingOverlay');
+  const txt = document.getElementById('loadingText');
+  if (!el) return;
+  if (txt && msg) txt.textContent = msg;
+  el.classList.toggle('hidden', !show);
+}
+
 function loadFrame(idx) {
+  setLoading(true, `Loading frame ${idx}...`);
   frameIdx = Math.max(0, Math.min(meta.total_frames - 1, idx));
   document.getElementById('frameSlider').value = String(frameIdx);
   document.getElementById('frameStat').textContent = `Frame ${frameIdx} / ${meta.total_frames - 1}`;
@@ -2258,6 +2332,11 @@ function loadFrame(idx) {
     canvas.width = imgObj.naturalWidth;
     canvas.height = imgObj.naturalHeight;
     redraw();
+    setLoading(false);
+  };
+  imgObj.onerror = () => {
+    setLoading(false);
+    toast('Failed to load video frame', '#b91c1c');
   };
   imgObj.src = STUDIO_MODE
     ? `/api/roi/frame?video=${encodeURIComponent(selectedVideo)}&idx=${frameIdx}&t=${Date.now()}`
@@ -2348,21 +2427,31 @@ async function saveRoi() {
 }
 
 async function loadSelectedVideoMeta() {
+  setLoading(true, 'Loading video metadata...');
   const url = STUDIO_MODE
     ? `/api/roi/meta?video=${encodeURIComponent(selectedVideo)}`
     : '/api/meta';
-  const res = await fetch(url);
-  meta = await res.json();
-  document.getElementById('frameSlider').max = String(Math.max(0, meta.total_frames - 1));
-  const r = meta.roi;
-  roi = {
-    x1: Math.round(r.x_min * meta.width),
-    y1: Math.round(r.y_min * meta.height),
-    x2: Math.round(r.x_max * meta.width),
-    y2: Math.round(r.y_max * meta.height),
-  };
-  lineX = Math.round(r.line_x * meta.width);
-  if (!STUDIO_MODE || selectedVideo) loadFrame(meta.initial_frame || 0);
+  try {
+    const res = await fetch(url);
+    meta = await res.json();
+    document.getElementById('frameSlider').max = String(Math.max(0, meta.total_frames - 1));
+    const r = meta.roi;
+    roi = {
+      x1: Math.round(r.x_min * meta.width),
+      y1: Math.round(r.y_min * meta.height),
+      x2: Math.round(r.x_max * meta.width),
+      y2: Math.round(r.y_max * meta.height),
+    };
+    lineX = Math.round(r.line_x * meta.width);
+    if (!STUDIO_MODE || selectedVideo) {
+      loadFrame(meta.initial_frame || 0);
+    } else {
+      setLoading(false);
+    }
+  } catch (e) {
+    setLoading(false);
+    toast('Failed to load video metadata', '#b91c1c');
+  }
 }
 
 async function onClipChange() {
