@@ -476,6 +476,42 @@ def test_disk_guard_prunes_oldest_clips_above_threshold(tmp_path: Path) -> None:
     assert (clips_dir / "clip_3.mp4").exists()
 
 
+def test_labeler_split_modes_block_and_group(tmp_path: Path) -> None:
+    import cv2
+
+    ds = tmp_path / "eu_ds"
+    raw_img = ds / "raw_images"
+    raw_lbl = ds / "raw_labels"
+    raw_img.mkdir(parents=True)
+    raw_lbl.mkdir(parents=True)
+    blank = np.zeros((120, 160, 3), dtype=np.uint8)
+
+    # Create 3 videos with 10 ordered frames each
+    for vid in ("vidA", "vidB", "vidC"):
+        for fidx in range(0, 100, 10):
+            stem = f"{vid}_f{fidx:05d}"
+            cv2.imwrite(str(raw_img / f"{stem}.jpg"), blank)
+            (raw_lbl / f"{stem}.txt").write_text("0 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+
+    # 1. Block mode: last 20% of each video's timeline (f00080, f00090) in valid, earlier frames in train
+    _, n_tr, n_va = build_yolo_split(ds, val_ratio=0.2, split_mode="block")
+    assert (n_tr, n_va) == (24, 6)
+    val_names = sorted(p.stem for p in (ds / "valid" / "images").glob("*.jpg"))
+    assert val_names == [
+        "vidA_f00080", "vidA_f00090",
+        "vidB_f00080", "vidB_f00090",
+        "vidC_f00080", "vidC_f00090",
+    ]
+
+    # 2. Group mode: video stems in train and valid must be completely disjoint
+    _, n_tr_g, n_va_g = build_yolo_split(ds, val_ratio=0.33, split_mode="group")
+    assert n_tr_g > 0 and n_va_g > 0
+    tr_vids = {p.stem.split("_f")[0] for p in (ds / "train" / "images").glob("*.jpg")}
+    va_vids = {p.stem.split("_f")[0] for p in (ds / "valid" / "images").glob("*.jpg")}
+    assert tr_vids.isdisjoint(va_vids)
+
+
+
 
 
 

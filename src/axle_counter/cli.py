@@ -178,14 +178,16 @@ def _cmd_label(args: argparse.Namespace) -> None:
             args.dataset_dir,
             val_ratio=args.val_ratio,
             class_name=args.class_name,
+            split_mode=args.split_mode,
         )
-        print(f"Built split: {n_tr} train / {n_va} valid -> {data_yaml}")
+        print(f"Built {args.split_mode} split: {n_tr} train / {n_va} valid -> {data_yaml}")
     else:
         run_interactive_labeler(
             args.dataset_dir,
             val_ratio=args.val_ratio,
             class_name=args.class_name,
             port=args.port,
+            split_mode=args.split_mode,
         )
 
 
@@ -305,6 +307,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Datasets root folder (default: datasets) or a specific dataset folder",
     )
     p_lbl.add_argument("--val-ratio", type=float, default=0.15)
+    p_lbl.add_argument(
+        "--split-mode",
+        choices=["random", "block", "group"],
+        default="random",
+        help="Train/val split strategy: random, block (contiguous per video), or group (whole videos)",
+    )
     p_lbl.add_argument("--class-name", default="train_wheel")
     p_lbl.add_argument("--port", type=int, default=8765)
     p_lbl.add_argument("--split-only", action="store_true", help="Skip browser UI and rebuild train/valid split + data.yaml")

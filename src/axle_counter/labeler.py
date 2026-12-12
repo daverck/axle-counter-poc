@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import random
+import re
 import shutil
 from typing import Iterable
 from urllib.parse import parse_qs, urlparse
@@ -232,13 +233,34 @@ def extract_frames(
     return saved
 
 
+_VIDEO_FRAME_RE = re.compile(r"^(.+)_f(\d+)$")
+
+
+def _extract_video_key(stem: str) -> tuple[str, int]:
+    """Return (video_group_key, frame_index) parsed from '<video_stem>_f<idx>'."""
+    m = _VIDEO_FRAME_RE.match(stem)
+    if m:
+        return m.group(1), int(m.group(2))
+    return stem, 0
+
+
 def build_yolo_split(
     dataset_dir: str | Path,
     val_ratio: float = 0.15,
     class_name: str = "train_wheel",
     seed: int = 42,
+    split_mode: str = "random",
 ) -> tuple[Path, int, int]:
-    """Build train/ and valid/ YOLO folders + data.yaml from labeled raw_images/raw_labels."""
+    """Build train/ and valid/ YOLO folders + data.yaml from labeled raw_images/raw_labels.
+
+    split_mode:
+      - "random": random shuffle across all labeled frames (default).
+      - "block": contiguous time-block split per video (first 1-val_ratio in train, last val_ratio in valid).
+      - "group": hold out whole videos into valid/ (falls back to "block" if only 1 video exists).
+    """
+    if split_mode not in ("random", "block", "group"):
+        raise ValueError(f"Unsupported split_mode: {split_mode}")
+
     root = Path(dataset_dir).resolve()
     raw_images = root / "raw_images"
     raw_labels = root / "raw_labels"
@@ -253,11 +275,47 @@ def build_yolo_split(
         raise ValueError(f"No labeled frames found in {raw_labels}")
 
     rng = random.Random(seed)
-    rng.shuffle(labeled_pairs)
+    train_pairs: list[tuple[Path, Path]] = []
+    val_pairs: list[tuple[Path, Path]] = []
 
-    n_val = max(1, int(round(len(labeled_pairs) * val_ratio))) if len(labeled_pairs) > 1 else 0
-    val_pairs = labeled_pairs[:n_val]
-    train_pairs = labeled_pairs[n_val:] if n_val < len(labeled_pairs) else labeled_pairs
+    if split_mode == "random" or len(labeled_pairs) <= 1:
+        rng.shuffle(labeled_pairs)
+        n_val = max(1, int(round(len(labeled_pairs) * val_ratio))) if len(labeled_pairs) > 1 else 0
+        val_pairs = labeled_pairs[:n_val]
+        train_pairs = labeled_pairs[n_val:] if n_val < len(labeled_pairs) else labeled_pairs
+    else:
+        groups: dict[str, list[tuple[int, Path, Path]]] = {}
+        for img_p, lbl_p in labeled_pairs:
+            vkey, fidx = _extract_video_key(img_p.stem)
+            groups.setdefault(vkey, []).append((fidx, img_p, lbl_p))
+
+        effective_mode = "block" if (split_mode == "group" and len(groups) < 2) else split_mode
+
+        if effective_mode == "block":
+            for vkey in sorted(groups.keys()):
+                ordered = sorted(groups[vkey], key=lambda t: t[0])
+                n_v = len(ordered)
+                if n_v == 1:
+                    train_pairs.append((ordered[0][1], ordered[0][2]))
+                else:
+                    n_val_v = max(1, int(round(n_v * val_ratio)))
+                    n_val_v = min(n_val_v, n_v - 1)
+                    for _, ip, lp in ordered[:-n_val_v]:
+                        train_pairs.append((ip, lp))
+                    for _, ip, lp in ordered[-n_val_v:]:
+                        val_pairs.append((ip, lp))
+        else:  # "group" — whole-video holdout
+            group_keys = sorted(groups.keys())
+            rng.shuffle(group_keys)
+            target_val = max(1, int(round(len(labeled_pairs) * val_ratio)))
+            for idx_g, vkey in enumerate(group_keys):
+                items = [(ip, lp) for _, ip, lp in sorted(groups[vkey], key=lambda t: t[0])]
+                # Ensure at least 1 group remains in train
+                remaining_groups = len(group_keys) - idx_g - 1
+                if len(val_pairs) < target_val and remaining_groups >= 1:
+                    val_pairs.extend(items)
+                else:
+                    train_pairs.extend(items)
 
     for split_name, pairs in (("train", train_pairs), ("valid", val_pairs)):
         img_dir = root / split_name / "images"
@@ -1036,6 +1094,7 @@ def create_labeler_server(
     val_ratio: float = 0.15,
     class_name: str = "train_wheel",
     port: int = 8765,
+    split_mode: str = "random",
 ) -> tuple[HTTPServer, str]:
     """Create the multi-dataset labeler HTTPServer (returns server, initial_dataset_name)."""
     datasets, initial_dataset = discover_datasets(target_path, default_class=class_name)
@@ -1276,7 +1335,10 @@ def create_labeler_server(
                     return
                 try:
                     data_yaml, n_tr, n_va = build_yolo_split(
-                        datasets[ds_name].root, val_ratio=val_ratio, class_name=class_name
+                        datasets[ds_name].root,
+                        val_ratio=val_ratio,
+                        class_name=class_name,
+                        split_mode=split_mode,
                     )
                     self._send_json({"ok": True, "train": n_tr, "valid": n_va, "data_yaml": str(data_yaml)})
                 except Exception as exc:
@@ -1294,10 +1356,11 @@ def run_interactive_labeler(
     val_ratio: float = 0.15,
     class_name: str = "train_wheel",
     port: int = 8765,
+    split_mode: str = "random",
 ) -> None:
     """Launch the multi-dataset browser YOLO labeler and open it in the default web browser."""
     server, initial_ds = create_labeler_server(
-        dataset_dir, val_ratio=val_ratio, class_name=class_name, port=port
+        dataset_dir, val_ratio=val_ratio, class_name=class_name, port=port, split_mode=split_mode
     )
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"YOLO Labeler running at {url} (initial dataset: {initial_ds})", flush=True)
@@ -1316,7 +1379,10 @@ def run_interactive_labeler(
         raw_split = datasets[initial_ds].splits["raw"]
         if any(raw_split.labels_dir.glob("*.txt")):
             data_yaml, n_tr, n_va = build_yolo_split(
-                datasets[initial_ds].root, val_ratio=val_ratio, class_name=class_name
+                datasets[initial_ds].root,
+                val_ratio=val_ratio,
+                class_name=class_name,
+                split_mode=split_mode,
             )
             print(f"Dataset split ready: {n_tr} train / {n_va} valid -> {data_yaml}", flush=True)
 
