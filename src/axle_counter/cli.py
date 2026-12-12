@@ -47,6 +47,8 @@ def _cmd_count(args: argparse.Namespace, config: AppConfig) -> None:
 
     if args.weights:
         config.counter.yolo.weights = args.weights
+    if args.tracker is not None:
+        config.counter.yolo.tracker = args.tracker
     if args.conf is not None:
         config.counter.yolo.confidence = args.conf
     if args.target_classes:
@@ -148,6 +150,7 @@ def _cmd_roi_picker(args: argparse.Namespace) -> None:
         video_path=args.video,
         config_path=args.config,
         save_config=args.save_config,
+        port=args.port,
     )
 
 
@@ -198,6 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cnt.add_argument("input", help="Path to an MP4 clip or folder of MP4 clips")
     p_cnt.add_argument("--backend", choices=["classical", "yolo"], default=None)
     p_cnt.add_argument("--weights", default=None, help="YOLO weights path (.pt/.onnx/.ncnn)")
+    p_cnt.add_argument("--tracker", default=None, help="Ultralytics tracker (bytetrack.yaml, botsort.yaml, or none)")
     p_cnt.add_argument("--conf", type=float, default=None, help="YOLO confidence threshold")
     p_cnt.add_argument("--target-classes", default=None, help="Comma-separated YOLO class names to count")
     p_cnt.add_argument("--roi-y", default=None, help="Override ROI y_min,y_max (e.g. 0.45,0.75)")
@@ -241,9 +245,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_lbl.add_argument("--port", type=int, default=8765)
     p_lbl.add_argument("--split-only", action="store_true", help="Skip browser UI and rebuild train/valid split + data.yaml")
 
-    p_roi = sub.add_parser("roi-picker", help="Interactively pick wheel ROI and virtual counting line")
+    p_roi = sub.add_parser("roi-picker", help="Launch browser UI to pick wheel ROI and counting line")
     p_roi.add_argument("video", help="Path to a video clip")
-    p_roi.add_argument("--save-config", action="store_true", help="Write chosen ROI directly into --config YAML")
+    p_roi.add_argument("--port", type=int, default=8766)
+    p_roi.add_argument("--save-config", action="store_true", help="Kept for compatibility; Save button writes --config YAML")
 
     p_demo = sub.add_parser("demo", help="Run full end-to-end synthetic demo")
     p_demo.add_argument("--out-dir", default="output")

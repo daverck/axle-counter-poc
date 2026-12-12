@@ -1321,109 +1321,333 @@ def run_interactive_labeler(
             print(f"Dataset split ready: {n_tr} train / {n_va} valid -> {data_yaml}", flush=True)
 
 
+_ROI_PICKER_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Axle Counter ROI Picker</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; display: flex; flex-direction: column; height: 100vh; user-select: none; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: #1e232b; border-bottom: 1px solid #2e3542; }
+  .stat { font-weight: 600; color: #7dd3fc; font-size: 13px; }
+  button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #3b475c; }
+  button.primary { background: #0284c7; border-color: #0369a1; }
+  button.success { background: #16a34a; border-color: #15803d; }
+  button.success:hover { background: #15803d; }
+  input[type=range] { width: 220px; accent-color: #38bdf8; }
+  main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 12px; }
+  canvas { max-width: 100%; max-height: 100%; border: 2px solid #334155; border-radius: 4px; cursor: crosshair; background: #000; }
+  footer { padding: 8px 16px; background: #1e232b; border-top: 1px solid #2e3542; font-size: 12px; color: #94a3b8; display: flex; justify-content: space-between; gap: 12px; }
+  code { color: #fde047; }
+  #toast { position: fixed; bottom: 44px; right: 20px; background: #16a34a; color: #fff; padding: 10px 16px; border-radius: 6px; display: none; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.45); }
+</style>
+</head>
+<body>
+<header>
+  <button onclick="stepFrame(-15)">&larr; -15 (P)</button>
+  <input id="frameSlider" type="range" min="0" max="0" value="0" oninput="onSlider()" />
+  <button onclick="stepFrame(15)">+15 (N) &rarr;</button>
+  <span class="stat" id="frameStat">Frame 0 / 0</span>
+  <button id="lineModeBtn" onclick="toggleLineMode()">Mode: Draw ROI</button>
+  <button class="success" onclick="saveRoi()">Save to config.yaml</button>
+</header>
+<main>
+  <canvas id="canvas"></canvas>
+</main>
+<footer>
+  <div><b>Left-Drag:</b> Draw cyan ROI box &nbsp;|&nbsp; <b>Right-Click (or Line mode):</b> Place yellow counting line &nbsp;|&nbsp; <b>P / N:</b> Step frame</div>
+  <div id="coords"></div>
+</footer>
+<div id="toast"></div>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let meta = {width: 1280, height: 720, total_frames: 1, initial_frame: 0, roi: {x_min: 0.05, x_max: 0.95, y_min: 0.45, y_max: 0.75, line_x: 0.5}};
+let frameIdx = 0;
+let roi = {x1: 64, y1: 324, x2: 1216, y2: 540};
+let lineX = 640;
+let lineMode = false;
+let dragging = false;
+let startPt = null;
+let imgObj = new Image();
+
+function toast(msg, color='#16a34a') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.background = color;
+  el.style.display = 'block';
+  setTimeout(() => { el.style.display = 'none'; }, 3000);
+}
+
+function toggleLineMode() {
+  lineMode = !lineMode;
+  const btn = document.getElementById('lineModeBtn');
+  btn.textContent = lineMode ? 'Mode: Click Counting Line' : 'Mode: Draw ROI';
+  btn.classList.toggle('primary', lineMode);
+}
+
+function normalizedRoi() {
+  const w = Math.max(1, meta.width), h = Math.max(1, meta.height);
+  return {
+    x_min: Number((Math.min(roi.x1, roi.x2) / w).toFixed(4)),
+    x_max: Number((Math.max(roi.x1, roi.x2) / w).toFixed(4)),
+    y_min: Number((Math.min(roi.y1, roi.y2) / h).toFixed(4)),
+    y_max: Number((Math.max(roi.y1, roi.y2) / h).toFixed(4)),
+    line_x: Number((lineX / w).toFixed(4)),
+  };
+}
+
+function redraw() {
+  if (!canvas.width || !canvas.height) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(imgObj, 0, 0);
+
+  const x1 = Math.min(roi.x1, roi.x2), x2 = Math.max(roi.x1, roi.x2);
+  const y1 = Math.min(roi.y1, roi.y2), y2 = Math.max(roi.y1, roi.y2);
+  const lw = Math.max(2, Math.round(canvas.width / 420));
+
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = '#38bdf8';
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+  ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+
+  ctx.strokeStyle = '#facc15';
+  ctx.beginPath();
+  ctx.moveTo(lineX, y1);
+  ctx.lineTo(lineX, y2);
+  ctx.stroke();
+
+  const nr = normalizedRoi();
+  document.getElementById('coords').innerHTML =
+    `<code>y_min=${nr.y_min}, y_max=${nr.y_max}, line_x=${nr.line_x}</code> &nbsp;(--roi-y ${nr.y_min},${nr.y_max})`;
+}
+
+function loadFrame(idx) {
+  frameIdx = Math.max(0, Math.min(meta.total_frames - 1, idx));
+  document.getElementById('frameSlider').value = String(frameIdx);
+  document.getElementById('frameStat').textContent = `Frame ${frameIdx} / ${meta.total_frames - 1}`;
+  imgObj = new Image();
+  imgObj.onload = () => {
+    canvas.width = imgObj.naturalWidth;
+    canvas.height = imgObj.naturalHeight;
+    redraw();
+  };
+  imgObj.src = `/frame?idx=${frameIdx}&t=${Date.now()}`;
+}
+
+function stepFrame(delta) { loadFrame(frameIdx + delta); }
+function onSlider() { loadFrame(parseInt(document.getElementById('frameSlider').value, 10) || 0); }
+
+function toImgCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(canvas.width, Math.round((e.clientX - rect.left) * (canvas.width / rect.width)))),
+    y: Math.max(0, Math.min(canvas.height, Math.round((e.clientY - rect.top) * (canvas.height / rect.height)))),
+  };
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const pt = toImgCoords(e);
+  if (lineMode) {
+    lineX = pt.x;
+    redraw();
+    return;
+  }
+  dragging = true;
+  startPt = pt;
+  roi = {x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y};
+  redraw();
+});
+canvas.addEventListener('mousemove', (e) => {
+  if (!dragging) return;
+  const pt = toImgCoords(e);
+  roi = {x1: startPt.x, y1: startPt.y, x2: pt.x, y2: pt.y};
+  redraw();
+});
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 0 && dragging) {
+    dragging = false;
+    redraw();
+  }
+});
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  lineX = toImgCoords(e).x;
+  redraw();
+});
+
+async function saveRoi() {
+  const payload = normalizedRoi();
+  const res = await fetch('/api/save', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (data.ok) toast(`Saved ROI to ${data.config_path}`);
+  else toast(data.error || 'Failed to save ROI', '#b91c1c');
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'n' || e.key === 'N' || e.key === 'ArrowRight') stepFrame(15);
+  else if (e.key === 'p' || e.key === 'P' || e.key === 'ArrowLeft') stepFrame(-15);
+  else if (e.key === 'Enter') saveRoi();
+});
+
+(async function init() {
+  const res = await fetch('/api/meta');
+  meta = await res.json();
+  document.getElementById('frameSlider').max = String(Math.max(0, meta.total_frames - 1));
+  const r = meta.roi;
+  roi = {
+    x1: Math.round(r.x_min * meta.width),
+    y1: Math.round(r.y_min * meta.height),
+    x2: Math.round(r.x_max * meta.width),
+    y2: Math.round(r.y_max * meta.height),
+  };
+  lineX = Math.round(r.line_x * meta.width);
+  loadFrame(meta.initial_frame || 0);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def create_roi_picker_server(
+    video_path: str | Path,
+    config_path: str | Path = "config.yaml",
+    port: int = 8766,
+) -> tuple[HTTPServer, dict]:
+    """Create the browser-based ROI picker HTTPServer."""
+    vid = Path(video_path)
+    cap = cv2.VideoCapture(str(vid))
+    if not cap.isOpened():
+        raise RuntimeError(f"Unable to open video: {vid}")
+    total_frames = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+
+    cfg_p = Path(config_path)
+    init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
+    if cfg_p.exists():
+        raw_cfg = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+        if isinstance(raw_cfg.get("roi"), dict):
+            init_roi.update(raw_cfg["roi"])
+
+    saved_state: dict = {"roi": dict(init_roi)}
+
+    class _RoiHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_json(self, payload: dict, status: int = 200) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            if parsed.path == "/":
+                body = _ROI_PICKER_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/meta":
+                self._send_json(
+                    {
+                        "width": width,
+                        "height": height,
+                        "total_frames": total_frames,
+                        "initial_frame": min(total_frames - 1, int(total_frames * 0.15)),
+                        "roi": saved_state["roi"],
+                        "config_path": str(cfg_p),
+                    }
+                )
+                return
+
+            if parsed.path == "/frame":
+                req_idx = max(0, min(total_frames - 1, int(qs.get("idx", ["0"])[0])))
+                c = cv2.VideoCapture(str(vid))
+                c.set(cv2.CAP_PROP_POS_FRAMES, req_idx)
+                ok, frame = c.read()
+                c.release()
+                if not ok or frame is None:
+                    self.send_error(404)
+                    return
+                ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                if not ok_enc:
+                    self.send_error(500)
+                    return
+                data = buf.tobytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            self.send_error(404)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw_body.decode("utf-8") or "{}")
+
+            if parsed.path == "/api/save":
+                result = {
+                    "x_min": round(float(payload["x_min"]), 4),
+                    "x_max": round(float(payload["x_max"]), 4),
+                    "y_min": round(float(payload["y_min"]), 4),
+                    "y_max": round(float(payload["y_max"]), 4),
+                    "line_x": round(float(payload["line_x"]), 4),
+                }
+                saved_state["roi"] = result
+                raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+                raw = raw or {}
+                raw["roi"] = result
+                cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+                yaml_str = yaml.safe_dump({"roi": result}, sort_keys=False)
+                print(f"\nSaved ROI to {cfg_p}:\n{yaml_str}", flush=True)
+                self._send_json({"ok": True, "config_path": str(cfg_p), "roi": result, "yaml": yaml_str})
+                return
+
+            self.send_error(404)
+
+    server = HTTPServer(("127.0.0.1", port), _RoiHandler)
+    return server, saved_state
+
+
 def run_roi_picker(
     video_path: str | Path,
     config_path: str | Path = "config.yaml",
     save_config: bool = False,
+    port: int = 8766,
 ) -> dict[str, float]:
-    """Interactive OpenCV tool to pick wheel ROI (left-drag) and counting line (right-click)."""
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Unable to open video: {video_path}")
-    total_frames = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-    frame_idx = min(total_frames - 1, int(total_frames * 0.15))
-
-    def _read_at(i: int) -> np.ndarray:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, i)
-        ok, fr = cap.read()
-        if not ok:
-            raise RuntimeError(f"Failed to read frame {i} from {video_path}")
-        return fr
-
-    frame = _read_at(frame_idx)
-    h, w = frame.shape[:2]
-    scale = min(1.0, 1280.0 / float(w))
-
-    state = {
-        "roi": (int(w * 0.05), int(h * 0.45), int(w * 0.95), int(h * 0.75)),
-        "line_x": int(w * 0.50),
-        "dragging": False,
-        "start_pt": (0, 0),
-    }
-
-    win_name = "Axle Counter ROI Picker"
-    print(f"Opening ROI picker for {video_path}...", flush=True)
-    cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(win_name, int(w * scale), int(h * scale))
-    cv2.moveWindow(win_name, 80, 50)
-
-    def _on_mouse(event: int, x: int, y: int, flags: int, param: object) -> None:
-        ox = max(0, min(w - 1, int(round(x / scale))))
-        oy = max(0, min(h - 1, int(round(y / scale))))
-        if event == cv2.EVENT_LBUTTONDOWN:
-            state["dragging"] = True
-            state["start_pt"] = (ox, oy)
-        elif event == cv2.EVENT_MOUSEMOVE and state["dragging"]:
-            sx, sy = state["start_pt"]
-            state["roi"] = (min(sx, ox), min(sy, oy), max(sx, ox), max(sy, oy))
-        elif event == cv2.EVENT_LBUTTONUP and state["dragging"]:
-            state["dragging"] = False
-            sx, sy = state["start_pt"]
-            if abs(ox - sx) >= 10 and abs(oy - sy) >= 10:
-                state["roi"] = (min(sx, ox), min(sy, oy), max(sx, ox), max(sy, oy))
-        elif event == cv2.EVENT_RBUTTONDOWN:
-            state["line_x"] = ox
-
-    cv2.setMouseCallback(win_name, _on_mouse)
-
+    """Launch the browser-based ROI and virtual counting-line picker."""
+    server, saved_state = create_roi_picker_server(video_path, config_path=config_path, port=port)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"ROI Picker running at {url} (video: {video_path})", flush=True)
+    print("Opening in your browser... Click 'Save to config.yaml' then press Ctrl+C here when done.", flush=True)
+    webbrowser.open(url)
     try:
-        while True:
-            disp = cv2.resize(frame, (int(w * scale), int(h * scale)))
-            x1, y1, x2, y2 = state["roi"]
-            lx = state["line_x"]
-            cv2.rectangle(disp, (int(x1 * scale), int(y1 * scale)), (int(x2 * scale), int(y2 * scale)), (255, 200, 0), 2)
-            cv2.line(disp, (int(lx * scale), int(y1 * scale)), (int(lx * scale), int(y2 * scale)), (0, 255, 255), 2)
-
-            hud = (
-                f"Frame {frame_idx}/{total_frames - 1} | Left-Drag=ROI  Right-Click=Line  "
-                "N/P=Step Frame  Enter/Space=Confirm  Q=Quit"
-            )
-            cv2.rectangle(disp, (0, 0), (disp.shape[1], 32), (25, 25, 25), -1)
-            cv2.putText(disp, hud, (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 255, 255), 1, cv2.LINE_AA)
-            cv2.imshow(win_name, disp)
-
-            key = cv2.waitKey(20) & 0xFF
-            if cv2.getWindowProperty(win_name, cv2.WND_PROP_VISIBLE) < 1:
-                break
-            if key in (13, ord(" "), ord("q"), ord("Q"), 27):
-                break
-            elif key in (ord("n"), ord("N")):
-                frame_idx = min(total_frames - 1, frame_idx + 15)
-                frame = _read_at(frame_idx)
-            elif key in (ord("p"), ord("P")):
-                frame_idx = max(0, frame_idx - 15)
-                frame = _read_at(frame_idx)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping ROI picker...", flush=True)
     finally:
-        cap.release()
-        cv2.destroyAllWindows()
+        server.server_close()
 
-    x1, y1, x2, y2 = state["roi"]
-    result = {
-        "x_min": round(x1 / float(w), 4),
-        "x_max": round(x2 / float(w), 4),
-        "y_min": round(y1 / float(h), 4),
-        "y_max": round(y2 / float(h), 4),
-        "line_x": round(state["line_x"] / float(w), 4),
-    }
-    print("Selected ROI (normalized):")
-    print(yaml.safe_dump({"roi": result}, sort_keys=False))
-
-    if save_config:
-        cfg_p = Path(config_path)
-        raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
-        raw = raw or {}
-        raw["roi"] = result
-        cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
-        print(f"Updated ROI in {cfg_p}")
-
-    return result
+    return saved_state["roi"]

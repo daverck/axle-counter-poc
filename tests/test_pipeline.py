@@ -10,18 +10,19 @@ import numpy as np
 import pytest
 
 from axle_counter.compare import compare_csvs, format_report
-from axle_counter.counter import YoloWheelDetector, count_clip, write_passages_csv
+from axle_counter.counter import LineCrossingTracker, YoloWheelDetector, count_clip, write_passages_csv
 from axle_counter.labeler import (
     LabeledBox,
     build_yolo_split,
     create_labeler_server,
+    create_roi_picker_server,
     discover_datasets,
     extract_frames,
     pixel_box_to_yolo,
     yolo_line_to_labeled_box,
     yolo_line_to_pixel_box,
 )
-from axle_counter.models import AppConfig, PassageEvent
+from axle_counter.models import AppConfig, Detection, PassageEvent, TrackerConfig
 from axle_counter.recorder import RingBufferRecorder
 from axle_counter.synth import SynthTrainSpec, generate_demo_suite, generate_synthetic_clip
 
@@ -254,5 +255,77 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_bytetrack_persistent_id_handles_blink_and_prevents_double_count() -> None:
+    """Verify persistent track_ids (ByteTrack) survive a 2-frame blink across the line without double-counting."""
+    tracker = LineCrossingTracker(line_x=300, config=TrackerConfig(min_frames_between_counts=2))
+
+    # Frame 0: Wheel #1 approaches line_x=300 from left
+    tracker.update([Detection(cx=260, cy=200, bbox=(240, 180, 280, 220), track_id=1)], frame_idx=0)
+    # Frames 1-2: 2-frame detection blink right as wheel crosses the line
+    tracker.update([], frame_idx=1)
+    tracker.update([], frame_idx=2)
+    # Frame 3: ByteTrack re-associates same track_id=1 on the right side of the line -> counts once!
+    crossed = tracker.update([Detection(cx=340, cy=200, bbox=(320, 180, 360, 220), track_id=1)], frame_idx=3)
+    assert crossed == 1
+    assert tracker.total_count == 1
+    assert tracker.direction == "L->R"
+
+    # Frames 4-5: Wheel #1 jitters back and forth near the line -> must NOT double-count
+    tracker.update([Detection(cx=295, cy=200, bbox=(275, 180, 315, 220), track_id=1)], frame_idx=4)
+    tracker.update([Detection(cx=310, cy=200, bbox=(290, 180, 330, 220), track_id=1)], frame_idx=5)
+    assert tracker.total_count == 1
+
+    # Frame 6-8: Second wheel #2 crosses cleanly
+    tracker.update([Detection(cx=270, cy=200, bbox=(250, 180, 290, 220), track_id=2)], frame_idx=6)
+    tracker.update([Detection(cx=315, cy=200, bbox=(295, 180, 335, 220), track_id=2)], frame_idx=8)
+    assert tracker.total_count == 2
+
+
+def test_roi_picker_http_server_reads_frame_and_saves_config(tmp_path: Path) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    import yaml
+
+    clip_path = tmp_path / "roi_sample.mp4"
+    generate_synthetic_clip(SynthTrainSpec(name="roi_sample", num_axles=2), clip_path)
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("roi:\n  x_min: 0.05\n  x_max: 0.95\n  y_min: 0.6\n  y_max: 0.9\n  line_x: 0.5\n", encoding="utf-8")
+
+    server, _ = create_roi_picker_server(clip_path, config_path=cfg_path, port=0)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    opener = build_opener(ProxyHandler({}))
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with opener.open(f"{base}/api/meta") as r:
+            meta = json.loads(r.read().decode("utf-8"))
+        assert meta["width"] == 640
+        assert meta["height"] == 360
+
+        with opener.open(f"{base}/frame?idx=0") as r:
+            jpg_bytes = r.read()
+        assert jpg_bytes[:2] == b"\xff\xd8"  # valid JPEG header
+
+        body = json.dumps({"x_min": 0.1, "x_max": 0.9, "y_min": 0.45, "y_max": 0.72, "line_x": 0.48}).encode("utf-8")
+        req = Request(f"{base}/api/save", data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req) as r:
+            resp = json.loads(r.read().decode("utf-8"))
+        assert resp["ok"] is True
+
+        saved = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        assert saved["roi"]["y_min"] == 0.45
+        assert saved["roi"]["y_max"] == 0.72
+        assert saved["roi"]["line_x"] == 0.48
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 
 

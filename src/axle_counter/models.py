@@ -60,6 +60,7 @@ class YoloConfig:
     confidence: float = 0.25
     imgsz: int = 640
     use_roi_crop: bool = False
+    tracker: str = "bytetrack.yaml"
     target_classes: list[str] = field(default_factory=list)
     world_classes: list[str] = field(default_factory=lambda: ["train wheel", "wheel"])
 
@@ -124,6 +125,7 @@ class Detection:
     cy: float
     bbox: tuple[int, int, int, int]  # (x1, y1, x2, y2)
     confidence: float = 1.0
+    track_id: int | None = None
 
 
 @dataclass

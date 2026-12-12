@@ -41,11 +41,13 @@ counter:
     bg_diff_threshold: 28
   # YOLO / YOLO-World detector parameters
   yolo:
-    # Use a custom wheel detector (e.g. "models/wheel_yolo11n.pt" or "models/wheel_yolo11n_ncnn_model")
-    # or zero-shot YOLO-World ("yolov8s-worldv2.pt")
-    weights: "yolov8s-worldv2.pt"
-    confidence: 0.25
+    # Use a custom wheel detector (e.g. "models/eu_wheel_v2.pt" or "models/wheel_yolo11n_ncnn_model")
+    weights: "models/eu_wheel_v2.pt"
+    confidence: 0.30
     imgsz: 640
+    use_roi_crop: false
+    # Ultralytics tracker config ("bytetrack.yaml", "botsort.yaml", or "" to disable)
+    tracker: "bytetrack.yaml"
     # Only used when weights is a YOLO-World model
     world_classes:
       - "train wheel"
