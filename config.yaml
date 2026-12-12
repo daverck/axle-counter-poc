@@ -57,6 +57,14 @@ counter:
     max_match_distance_px: 85.0
     max_missing_frames: 6
     min_frames_between_counts: 3
+    # Dual-line hysteresis half-width around line_x (pixels; 0 = single line)
+    hysteresis_px: 16
 
 compare:
   tolerance_seconds: 15.0
+
+watch:
+  max_disk_usage_percent: 85.0
+  min_clips_to_keep: 10
+  heartbeat_file: "output/watch_heartbeat.json"
+  process_existing_uncounted: true

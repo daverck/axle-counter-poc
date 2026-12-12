@@ -14,6 +14,7 @@ from axle_counter.labeler import build_yolo_split, extract_frames, run_interacti
 from axle_counter.models import AppConfig
 from axle_counter.recorder import RingBufferRecorder
 from axle_counter.synth import generate_demo_suite
+from axle_counter.watch import run_watch
 
 
 def _cmd_synth(args: argparse.Namespace) -> None:
@@ -99,6 +100,26 @@ def _cmd_eval(args: argparse.Namespace, config: AppConfig) -> None:
     if args.out_json:
         out_p = save_eval_json(summary, args.out_json)
         print(f"\nSaved JSON report to {out_p}")
+
+
+def _cmd_watch(args: argparse.Namespace, config: AppConfig) -> None:
+    if args.weights:
+        config.counter.yolo.weights = args.weights
+    if args.tracker is not None:
+        config.counter.yolo.tracker = args.tracker
+    if args.conf is not None:
+        config.counter.yolo.confidence = args.conf
+    if args.max_disk_percent is not None:
+        config.watch.max_disk_usage_percent = args.max_disk_percent
+
+    events = run_watch(
+        config=config,
+        source_uri=args.source,
+        backend=args.backend,
+        max_clips=args.max_clips,
+        save_debug_video=not args.no_debug_video,
+    )
+    print(f"[watch] Finished cleanly. Processed {len(events)} passage(s).")
 
 
 def _cmd_train(args: argparse.Namespace) -> None:
@@ -259,6 +280,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--save-debug-video", action="store_true", help="Write annotated debug MP4s during eval")
     p_eval.add_argument("--out-json", default=None, help="Save benchmark summary to a JSON file")
 
+    p_watch = sub.add_parser("watch", help="Run unattended record + background count + disk-guard daemon")
+    p_watch.add_argument("--source", default=None, help="RTSP URL, webcam index, or video file path")
+    p_watch.add_argument("--backend", choices=["classical", "yolo"], default=None)
+    p_watch.add_argument("--weights", default=None, help="YOLO weights path (.pt/.onnx/.ncnn)")
+    p_watch.add_argument("--tracker", default=None, help="Ultralytics tracker (bytetrack.yaml, botsort.yaml, or none)")
+    p_watch.add_argument("--conf", type=float, default=None, help="YOLO confidence threshold")
+    p_watch.add_argument("--max-clips", type=int, default=None, help="Stop after recording N clips (useful for testing)")
+    p_watch.add_argument("--max-disk-percent", type=float, default=None, help="Prune oldest clips above this disk usage %")
+    p_watch.add_argument("--no-debug-video", action="store_true")
+
     p_ext = sub.add_parser("extract-frames", help="Extract frames from a video or folder for labeling")
     p_ext.add_argument("input", help="Path to an MP4 clip or folder of MP4 clips")
     p_ext.add_argument("--out-dir", default="datasets/eu_trains")
@@ -314,6 +345,8 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_compare(args, config)
     elif args.command == "eval":
         _cmd_eval(args, config)
+    elif args.command == "watch":
+        _cmd_watch(args, config)
     elif args.command == "demo":
         _cmd_demo(args, config)
 

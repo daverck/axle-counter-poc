@@ -45,6 +45,9 @@ uv run axle-counter roi-picker output/clips/4b079767-53ab-4330-9be2-8e6dbf0801ba
 # Record motion-triggered clips from a PoE IP camera RTSP stream or video file
 uv run axle-counter record --source "rtsp://user:pass@192.168.1.50:554/stream1"
 
+# Unattended field daemon: record + background count + CSV + disk-space guard (>85% pruning)
+uv run axle-counter watch --source "rtsp://user:pass@192.168.1.50:554/stream1" --backend yolo --weights models/eu_wheel_v2.pt
+
 # Count axles in a clip or folder of clips (ByteTrack is enabled by default for YOLO)
 uv run axle-counter count output/clips/4b079767-53ab-4330-9be2-8e6dbf0801ba.mp4 --backend yolo --weights models/eu_wheel_v2.pt --roi-y 0.45,0.75
 uv run axle-counter count output/clips --backend yolo --weights models/eu_wheel_v2.pt --tracker bytetrack.yaml
@@ -118,3 +121,4 @@ Then point `counter.yolo.weights` in `config.yaml` to `models/eu_wheel_v2_ncnn_m
 * **Night / low-light:** Enable camera IR LEDs (or add an external 850 nm IR illuminator) if validating overnight passages.
 * **Time sync:** Sync edge compute clock with NTP (or USB GPS / DS3231 RTC if offline) so UTC timestamps align with the Bragg fiber logger.
 * **On-site aiming:** Record one test pass, run `uv run axle-counter roi-picker <clip.mp4>`, and save the ROI + counting line into `config.yaml`.
+* **Auto-restart on Linux / Raspberry Pi:** Copy `deploy/axle-counter.service` to `/etc/systemd/system/`, adjust paths/user, and run `sudo systemctl enable --now axle-counter`.

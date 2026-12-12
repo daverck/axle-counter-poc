@@ -31,6 +31,7 @@ class _Track:
     curr_y: float
     missing_frames: int = 0
     counted: bool = False
+    entry_side: str = ""  # "L" if first seen left of hysteresis band, "R" if right
 
 
 class LineCrossingTracker:
@@ -60,17 +61,42 @@ class LineCrossingTracker:
             return "UNKNOWN"
         return "L->R" if self.count_lr >= self.count_rl else "R->L"
 
+    def _init_entry_side(self, x: float) -> str:
+        h = max(0, self.config.hysteresis_px)
+        if x < self.line_x - h:
+            return "L"
+        if x > self.line_x + h:
+            return "R"
+        return ""
+
     def _check_crossing(self, track: _Track, frame_idx: int) -> int:
+        h = max(0, self.config.hysteresis_px)
+        if not track.entry_side:
+            track.entry_side = self._init_entry_side(track.curr_x)
         if track.counted:
             return 0
         if (frame_idx - self._last_count_frame) < self.config.min_frames_between_counts:
             return 0
-        if track.prev_x < self.line_x <= track.curr_x:
+        if h == 0:
+            if track.prev_x < self.line_x <= track.curr_x:
+                track.counted = True
+                self.count_lr += 1
+                self._last_count_frame = frame_idx
+                return 1
+            if track.prev_x > self.line_x >= track.curr_x:
+                track.counted = True
+                self.count_rl += 1
+                self._last_count_frame = frame_idx
+                return 1
+            return 0
+
+        # Dual-line hysteresis: must originate on one side of the band and fully exit the opposite side
+        if track.entry_side == "L" and track.curr_x >= self.line_x + h:
             track.counted = True
             self.count_lr += 1
             self._last_count_frame = frame_idx
             return 1
-        if track.prev_x > self.line_x >= track.curr_x:
+        if track.entry_side == "R" and track.curr_x <= self.line_x - h:
             track.counted = True
             self.count_rl += 1
             self._last_count_frame = frame_idx
@@ -97,6 +123,7 @@ class LineCrossingTracker:
                     prev_x=det.cx,
                     curr_x=det.cx,
                     curr_y=det.cy,
+                    entry_side=self._init_entry_side(det.cx),
                 )
 
         # Keep missing tracks briefly (longer than centroid mode since ByteTrack handles occlusion)
@@ -167,6 +194,7 @@ class LineCrossingTracker:
                     prev_x=det.cx,
                     curr_x=det.cx,
                     curr_y=det.cy,
+                    entry_side=self._init_entry_side(det.cx),
                 )
             )
             self._next_id += 1
@@ -391,7 +419,11 @@ def count_clip(
                 annotated = frame.copy()
                 # ROI rectangle
                 cv2.rectangle(annotated, (x1, y1), (x2, y2), (255, 200, 0), 2)
-                # Virtual counting line
+                # Virtual counting line (+ hysteresis band boundaries when enabled)
+                h_px = max(0, config.counter.tracker.hysteresis_px)
+                if h_px > 0:
+                    cv2.line(annotated, (max(x1, line_x - h_px), y1), (max(x1, line_x - h_px), y2), (0, 165, 255), 1)
+                    cv2.line(annotated, (min(x2, line_x + h_px), y1), (min(x2, line_x + h_px), y2), (0, 165, 255), 1)
                 cv2.line(annotated, (line_x, y1), (line_x, y2), (0, 255, 255), 2)
                 # Detected wheels
                 for det in detections:

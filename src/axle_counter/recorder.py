@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -32,6 +33,7 @@ class RingBufferRecorder:
         output_dir: str | Path | None = None,
         max_clips: int | None = None,
         override_timestamp_utc: str | None = None,
+        on_clip_saved: Callable[[Path], None] | None = None,
     ) -> list[Path]:
         uri = source_uri or self.config.source.uri
         out_dir = Path(output_dir or self.config.recorder.output_dir)
@@ -88,6 +90,8 @@ class RingBufferRecorder:
                         json.dumps(meta, indent=2), encoding="utf-8"
                     )
                     saved_clips.append(active_clip_path)
+                    if on_clip_saved is not None:
+                        on_clip_saved(active_clip_path)
                 else:
                     active_clip_path.unlink(missing_ok=True)
             active_clip_path = None

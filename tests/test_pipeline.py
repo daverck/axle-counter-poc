@@ -26,6 +26,7 @@ from axle_counter.labeler import (
 from axle_counter.models import AppConfig, Detection, PassageEvent, TrackerConfig
 from axle_counter.recorder import RingBufferRecorder
 from axle_counter.synth import SynthTrainSpec, generate_demo_suite, generate_synthetic_clip
+from axle_counter.watch import enforce_disk_guard, run_watch
 
 
 @pytest.mark.parametrize(
@@ -278,9 +279,9 @@ def test_bytetrack_persistent_id_handles_blink_and_prevents_double_count() -> No
     tracker.update([Detection(cx=310, cy=200, bbox=(290, 180, 330, 220), track_id=1)], frame_idx=5)
     assert tracker.total_count == 1
 
-    # Frame 6-8: Second wheel #2 crosses cleanly
+    # Frame 6-8: Second wheel #2 crosses cleanly past line_x + hysteresis_px (316)
     tracker.update([Detection(cx=270, cy=200, bbox=(250, 180, 290, 220), track_id=2)], frame_idx=6)
-    tracker.update([Detection(cx=315, cy=200, bbox=(295, 180, 335, 220), track_id=2)], frame_idx=8)
+    tracker.update([Detection(cx=325, cy=200, bbox=(305, 180, 345, 220), track_id=2)], frame_idx=8)
     assert tracker.total_count == 2
 
 
@@ -375,6 +376,98 @@ def test_eval_benchmark_reports_exact_mae_and_missing_clips(tmp_path: Path) -> N
     out_json = save_eval_json(summary, tmp_path / "eval.json")
     loaded = json.loads(out_json.read_text(encoding="utf-8"))
     assert loaded["exact_matches"] == 1
+
+
+def test_hysteresis_band_prevents_jitter_and_reverse_false_counts() -> None:
+    """Verify dual-line hysteresis ignores rocking/reversing inside [line_x - h, line_x + h]."""
+    tracker = LineCrossingTracker(line_x=300, config=TrackerConfig(min_frames_between_counts=2, hysteresis_px=20))
+
+    # Wheel #1 enters from left (260 < 280), rocks right across 300 (298 <-> 305), then reverses back left -> 0 counts
+    for f_idx, x in enumerate([260, 295, 304, 297, 306, 275, 255]):
+        tracker.update([Detection(cx=x, cy=200, bbox=(x - 15, 185, x + 15, 215), track_id=1)], frame_idx=f_idx)
+    assert tracker.total_count == 0
+
+    # Now wheel #1 commits and exits past 320 -> counts exactly +1 (L->R)
+    tracker.update([Detection(cx=325, cy=200, bbox=(310, 185, 340, 215), track_id=1)], frame_idx=10)
+    assert tracker.total_count == 1
+    assert tracker.direction == "L->R"
+
+
+def test_watch_daemon_records_counts_and_writes_heartbeat(tmp_path: Path) -> None:
+    import json
+
+    src_mp4 = tmp_path / "incoming.mp4"
+    generate_synthetic_clip(
+        SynthTrainSpec(
+            name="watch_test",
+            num_axles=6,
+            direction="L->R",
+            speed_px_per_frame=12.0,
+            timestamp_utc="2026-02-22T12:00:00+00:00",
+        ),
+        src_mp4,
+    )
+
+    cfg = AppConfig()
+    cfg.recorder.output_dir = str(tmp_path / "clips")
+    cfg.counter.output_csv = str(tmp_path / "camera_passages.csv")
+    cfg.counter.debug_video_dir = str(tmp_path / "debug")
+    cfg.watch.heartbeat_file = str(tmp_path / "heartbeat.json")
+
+    events = run_watch(cfg, source_uri=str(src_mp4), backend="classical", max_clips=1, save_debug_video=False)
+    assert len(events) == 1
+    assert events[0].axle_count == 6
+    assert events[0].direction == "L->R"
+    assert (tmp_path / "camera_passages.csv").exists()
+
+    hb = json.loads((tmp_path / "heartbeat.json").read_text(encoding="utf-8"))
+    assert hb["clips_processed"] == 1
+    assert hb["total_axles"] == 6
+    assert hb["last_passage"]["axle_count"] == 6
+    assert hb["status"] == "stopped"
+
+
+def test_disk_guard_prunes_oldest_clips_above_threshold(tmp_path: Path) -> None:
+    import os
+
+    clips_dir = tmp_path / "clips"
+    debug_dir = tmp_path / "debug"
+    clips_dir.mkdir()
+    debug_dir.mkdir()
+
+    # Create 4 fake clips with strictly increasing mtimes
+    for i in range(4):
+        mp4 = clips_dir / f"clip_{i}.mp4"
+        js = clips_dir / f"clip_{i}.json"
+        dbg = debug_dir / f"debug_clip_{i}.mp4"
+        mp4.write_bytes(b"0" * 100)
+        js.write_text("{}", encoding="utf-8")
+        dbg.write_bytes(b"0" * 100)
+        ts = 1_700_000_000 + i * 100
+        os.utime(mp4, (ts, ts))
+
+    # Fake disk usage: stays at 92% for the first 2 checks, then drops to 75%
+    calls = {"n": 0}
+
+    def _fake_usage(_: Path) -> tuple[int, int, int]:
+        calls["n"] += 1
+        return (1000, 920, 80) if calls["n"] <= 2 else (1000, 750, 250)
+
+    pruned = enforce_disk_guard(
+        clips_dir,
+        debug_dir=debug_dir,
+        max_usage_percent=85.0,
+        min_keep=1,
+        disk_usage_fn=_fake_usage,
+    )
+    assert (clips_dir / "clip_0.mp4") in pruned
+    assert (clips_dir / "clip_1.mp4") in pruned
+    assert not (clips_dir / "clip_0.mp4").exists()
+    assert not (clips_dir / "clip_0.json").exists()
+    assert not (debug_dir / "debug_clip_0.mp4").exists()
+    assert (clips_dir / "clip_2.mp4").exists()
+    assert (clips_dir / "clip_3.mp4").exists()
+
 
 
 

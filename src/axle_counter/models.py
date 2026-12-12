@@ -70,6 +70,7 @@ class TrackerConfig:
     max_match_distance_px: float = 85.0
     max_missing_frames: int = 6
     min_frames_between_counts: int = 3
+    hysteresis_px: int = 16
 
 
 @dataclass
@@ -89,12 +90,21 @@ class CompareConfig:
 
 
 @dataclass
+class WatchConfig:
+    max_disk_usage_percent: float = 85.0
+    min_clips_to_keep: int = 10
+    heartbeat_file: str = "output/watch_heartbeat.json"
+    process_existing_uncounted: bool = True
+
+
+@dataclass
 class AppConfig:
     source: SourceConfig = field(default_factory=SourceConfig)
     recorder: RecorderConfig = field(default_factory=RecorderConfig)
     roi: ROIConfig = field(default_factory=ROIConfig)
     counter: CounterConfig = field(default_factory=CounterConfig)
     compare: CompareConfig = field(default_factory=CompareConfig)
+    watch: WatchConfig = field(default_factory=WatchConfig)
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> AppConfig:
@@ -114,7 +124,8 @@ class AppConfig:
         cnt = CounterConfig(**cnt_raw, classical=classical, yolo=yolo, tracker=tracker)
 
         cmp = CompareConfig(**raw.get("compare", {}))
-        return cls(source=src, recorder=rec, roi=roi, counter=cnt, compare=cmp)
+        watch = WatchConfig(**raw.get("watch", {}))
+        return cls(source=src, recorder=rec, roi=roi, counter=cnt, compare=cmp, watch=watch)
 
 
 @dataclass

@@ -1,0 +1,17 @@
+[Unit]
+Description=Train Axle Counter POC Daemon (Record + Count + Disk Guard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/axle-counter-poc
+ExecStart=/home/pi/.local/bin/uv run axle-counter watch --config config.yaml --backend yolo
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
