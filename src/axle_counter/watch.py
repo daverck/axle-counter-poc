@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import csv
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import queue
 import shutil
 import threading
-from typing import Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
 
 from axle_counter.counter import (
     ClassicalWheelDetector,
@@ -96,7 +96,7 @@ def _write_heartbeat(
     payload = {
         "status": status,
         "started_utc": started_utc,
-        "updated_utc": datetime.now(timezone.utc).isoformat(),
+        "updated_utc": datetime.now(UTC).isoformat(),
         "clips_processed": clips_processed,
         "total_axles": total_axles,
         "pruned_files": pruned_files,
@@ -132,7 +132,7 @@ def run_watch(
     debug_dir = Path(config.counter.debug_video_dir)
     csv_path = Path(config.counter.output_csv)
     heartbeat_path = Path(config.watch.heartbeat_file)
-    started_utc = datetime.now(timezone.utc).isoformat()
+    started_utc = datetime.now(UTC).isoformat()
 
     clip_queue: queue.Queue[Path | None] = queue.Queue()
     events: list[PassageEvent] = []

@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-from pathlib import Path
 import random
 import re
 import shutil
-from typing import Iterable
-from urllib.parse import parse_qs, urlparse
 import webbrowser
+from collections.abc import Iterable
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import cv2
-import numpy as np
 import yaml
 
 from axle_counter.compare import compare_csvs

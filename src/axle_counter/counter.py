@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 import cv2
 import numpy as np
 
-from axle_counter.models import AppConfig, Detection, PassageEvent, ROIConfig, TrackerConfig
+from axle_counter.models import AppConfig, Detection, PassageEvent, TrackerConfig
 
 
 class WheelDetector(Protocol):
@@ -462,7 +462,7 @@ def count_clip(
             debug_writer.release()
 
     # Read timestamp from sidecar metadata if available
-    ts_utc = datetime.now(timezone.utc).isoformat()
+    ts_utc = datetime.now(UTC).isoformat()
     sidecar = clip.with_suffix(".json")
     if sidecar.exists():
         try:

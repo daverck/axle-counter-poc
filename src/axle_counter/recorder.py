@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections import deque
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import platform
 import subprocess
 import time
-from typing import Any, Callable
+from collections import deque
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -19,7 +20,7 @@ from axle_counter.models import AppConfig
 
 def get_clock_sync_status() -> dict[str, Any]:
     """Query OS NTP clock synchronization status (Linux timedatectl / Windows w32tm)."""
-    checked_utc = datetime.now(timezone.utc).isoformat()
+    checked_utc = datetime.now(UTC).isoformat()
     system = platform.system().lower()
     try:
         if system == "linux":
@@ -164,8 +165,8 @@ class RingBufferRecorder:
                 if not recording:
                     if motion_detected:
                         clip_index += 1
-                        now_utc = override_timestamp_utc or datetime.now(timezone.utc).isoformat()
-                        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                        now_utc = override_timestamp_utc or datetime.now(UTC).isoformat()
+                        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
                         active_clip_path = out_dir / f"train_{stamp}_{clip_index:02d}.mp4"
                         active_clip_start_utc = now_utc
                         fourcc = cv2.VideoWriter_fourcc(*"mp4v")

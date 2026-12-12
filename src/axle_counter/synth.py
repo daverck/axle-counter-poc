@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import cv2
@@ -205,7 +205,7 @@ def generate_synthetic_clip(
     finally:
         writer.release()
 
-    ts = spec.timestamp_utc or datetime.now(timezone.utc).isoformat()
+    ts = spec.timestamp_utc or datetime.now(UTC).isoformat()
     meta = {
         "name": spec.name,
         "clip_path": str(output_mp4),
@@ -229,7 +229,7 @@ def generate_demo_suite(
     out_path.mkdir(parents=True, exist_ok=True)
     yolo_dir = out_path / "yolo_dataset" if export_yolo_dataset else None
 
-    base_time = datetime(2026, 2, 22, 9, 0, 0, tzinfo=timezone.utc)
+    base_time = datetime(2026, 2, 22, 9, 0, 0, tzinfo=UTC)
     specs = [
         SynthTrainSpec(
             name="train_01",

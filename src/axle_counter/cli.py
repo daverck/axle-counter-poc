@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 import shutil
+from pathlib import Path
+
 import yaml
 
 from axle_counter.compare import compare_csvs, format_report
