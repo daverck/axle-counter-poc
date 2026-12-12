@@ -282,6 +282,13 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         assert audit_data["summary"]["matches"] == 1
         assert audit_data["summary"]["mismatches"] == 1
         assert audit_data["summary"]["match_rate_percent"] == 50.0
+
+        # Verify unified Studio /roi tab and /api/health endpoint
+        with opener.open(f"{base}/roi") as r:
+            assert b"ROI Picker" in r.read()
+        with opener.open(f"{base}/api/health") as r:
+            health_data = json.loads(r.read().decode("utf-8"))
+        assert "exists" in health_data
     finally:
         server.shutdown()
         server.server_close()

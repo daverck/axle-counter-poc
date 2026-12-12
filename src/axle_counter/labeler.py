@@ -381,6 +381,7 @@ _LABELER_HTML = """<!doctype html>
 <header>
   <nav class="nav-tabs">
     <a class="nav-tab active" href="/">Labeler</a>
+    <a class="nav-tab" href="/roi">ROI Picker</a>
     <a class="nav-tab" href="/audit">Audit Report</a>
   </nav>
   <div class="group">
@@ -1273,6 +1274,12 @@ _AUDIT_HTML = """<!doctype html>
   .card .val { font-size: 26px; font-weight: 700; margin-top: 4px; color: #f8fafc; }
   .card .sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
   .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
+  .health-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 9px 14px; background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 11px; }
+  .p-ok { background: #14532d; color: #86efac; }
+  .p-warn { background: #78350f; color: #fde68a; }
+  .p-err { background: #7f1d1d; color: #fca5a5; }
+  .p-muted { background: #334155; color: #cbd5e1; }
   .error-box { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; display: none; }
   table { width: 100%; border-collapse: collapse; background: #1e232b; border-radius: 8px; overflow: hidden; border: 1px solid #2e3542; }
   th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #2e3542; font-size: 13px; }
@@ -1291,6 +1298,7 @@ _AUDIT_HTML = """<!doctype html>
 <header>
   <nav class="nav-tabs">
     <a class="nav-tab" href="/">Labeler</a>
+    <a class="nav-tab" href="/roi">ROI Picker</a>
     <a class="nav-tab active" href="/audit">Audit Report</a>
   </nav>
   <div class="group">
@@ -1308,6 +1316,13 @@ _AUDIT_HTML = """<!doctype html>
   <button class="primary" onclick="loadAudit()">Run Cross-Check</button>
 </header>
 <main>
+  <div id="healthBar" class="health-bar">
+    <span><b>Field Daemon:</b> <span id="hbStatus" class="pill p-muted">checking...</span></span>
+    <span><b>Disk:</b> <span id="hbDisk">-</span></span>
+    <span><b>NTP Clock:</b> <span id="hbNtp" class="pill p-muted">-</span></span>
+    <span><b>Last Passage:</b> <span id="hbLast" style="color:#cbd5e1">-</span></span>
+    <span id="hbUpdated" style="margin-left:auto;font-size:11px;color:#64748b"></span>
+  </div>
   <div id="errBox" class="error-box"></div>
   <div class="kpis">
     <div class="card"><div class="lbl">Match Rate</div><div class="val" id="kpiRate">-</div><div class="sub" id="kpiMatches">-</div></div>
@@ -1396,7 +1411,45 @@ function renderRows() {
   }
 }
 
+async function loadHealth() {
+  try {
+    const res = await fetch('/api/health');
+    const data = await res.json();
+    const stEl = document.getElementById('hbStatus');
+    const diskEl = document.getElementById('hbDisk');
+    const ntpEl = document.getElementById('hbNtp');
+    const lastEl = document.getElementById('hbLast');
+    const updEl = document.getElementById('hbUpdated');
+    if (!data.exists || !data.heartbeat) {
+      stEl.textContent = 'not running';
+      stEl.className = 'pill p-muted';
+      diskEl.textContent = '-';
+      ntpEl.textContent = '-';
+      ntpEl.className = 'pill p-muted';
+      lastEl.textContent = 'No watch_heartbeat.json yet (start with: axle-counter watch)';
+      updEl.textContent = '';
+      return;
+    }
+    const hb = data.heartbeat;
+    stEl.textContent = hb.status || 'unknown';
+    stEl.className = 'pill ' + (hb.status === 'running' ? 'p-ok' : (hb.status === 'error' ? 'p-err' : 'p-muted'));
+    const pct = Number(hb.disk_usage_percent || 0);
+    diskEl.innerHTML = `<span class="pill ${pct >= 85 ? 'p-err' : (pct >= 75 ? 'p-warn' : 'p-ok')}">${pct.toFixed(1)}%</span>`;
+    const ntp = hb.clock_sync ? hb.clock_sync.ntp_synced : null;
+    if (ntp === true) { ntpEl.textContent = 'synced'; ntpEl.className = 'pill p-ok'; }
+    else if (ntp === false) { ntpEl.textContent = 'unsynced'; ntpEl.className = 'pill p-err'; }
+    else { ntpEl.textContent = 'unknown'; ntpEl.className = 'pill p-muted'; }
+    if (hb.last_passage) {
+      lastEl.textContent = `${hb.last_passage.axle_count} axles (${hb.last_passage.direction}) at ${hb.last_passage.timestamp_utc}`;
+    } else {
+      lastEl.textContent = `${hb.clips_processed || 0} clip(s) processed`;
+    }
+    updEl.textContent = hb.updated_utc ? `Updated: ${hb.updated_utc}` : '';
+  } catch (_) {}
+}
+
 async function loadAudit() {
+  loadHealth();
   const cam = document.getElementById('camCsv').value.trim();
   const fbg = document.getElementById('fbgCsv').value.trim();
   const tol = document.getElementById('tolInput').value || '15';
@@ -1498,6 +1551,81 @@ def create_labeler_server(
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if parsed.path == "/roi":
+                body = _ROI_PICKER_HTML.replace("__STUDIO_MODE__", "true").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/health":
+                hb_path = Path("output/watch_heartbeat.json")
+                if not hb_path.exists():
+                    self._send_json({"exists": False, "heartbeat": None})
+                    return
+                try:
+                    hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
+                    self._send_json({"exists": True, "heartbeat": hb_data})
+                except json.JSONDecodeError:
+                    self._send_json({"exists": False, "heartbeat": None})
+                return
+
+            if parsed.path == "/api/roi/clips":
+                clips_root = Path("output/clips")
+                found = sorted(p.as_posix() for p in clips_root.rglob("*.mp4")) if clips_root.exists() else []
+                self._send_json({"clips": found})
+                return
+
+            if parsed.path == "/api/roi/meta":
+                vpath = Path(qs.get("video", [""])[0])
+                cfg_p = Path("config.yaml")
+                init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
+                hyst = 16
+                if cfg_p.exists():
+                    rc = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+                    if isinstance(rc.get("roi"), dict):
+                        init_roi.update(rc["roi"])
+                    trk = (rc.get("counter") or {}).get("tracker") or {}
+                    if "hysteresis_px" in trk:
+                        hyst = int(trk["hysteresis_px"])
+                if not vpath.exists():
+                    self._send_json({"error": "No video selected", "width": 1280, "height": 720, "total_frames": 1, "initial_frame": 0, "hysteresis_px": hyst, "roi": init_roi, "config_path": str(cfg_p)})
+                    return
+                cap = cv2.VideoCapture(str(vpath))
+                total_f = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+                vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                cap.release()
+                self._send_json({"width": vw, "height": vh, "total_frames": total_f, "initial_frame": min(total_f - 1, int(total_f * 0.15)), "hysteresis_px": hyst, "roi": init_roi, "config_path": str(cfg_p)})
+                return
+
+            if parsed.path == "/api/roi/frame":
+                vpath = Path(qs.get("video", [""])[0])
+                req_idx = max(0, int(qs.get("idx", ["0"])[0]))
+                if not vpath.exists():
+                    self.send_error(404)
+                    return
+                cap = cv2.VideoCapture(str(vpath))
+                cap.set(cv2.CAP_PROP_POS_FRAMES, req_idx)
+                ok, frame = cap.read()
+                cap.release()
+                if not ok or frame is None:
+                    self.send_error(404)
+                    return
+                ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                if not ok_enc:
+                    self.send_error(500)
+                    return
+                data = buf.tobytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
 
             if parsed.path == "/api/audit":
@@ -1782,6 +1910,22 @@ def create_labeler_server(
                     self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
 
+            if parsed.path == "/api/roi/save":
+                cfg_p = Path("config.yaml")
+                result = {
+                    "x_min": round(float(payload["x_min"]), 4),
+                    "x_max": round(float(payload["x_max"]), 4),
+                    "y_min": round(float(payload["y_min"]), 4),
+                    "y_max": round(float(payload["y_max"]), 4),
+                    "line_x": round(float(payload["line_x"]), 4),
+                }
+                raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+                raw = raw or {}
+                raw["roi"] = result
+                cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+                self._send_json({"ok": True, "config_path": str(cfg_p), "roi": result})
+                return
+
             self.send_error(404)
 
     server = HTTPServer(("127.0.0.1", port), _Handler)
@@ -1832,6 +1976,10 @@ _ROI_PICKER_HTML = """<!doctype html>
 <style>
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; display: flex; flex-direction: column; height: 100vh; user-select: none; }
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: #1e232b; border-bottom: 1px solid #2e3542; }
+  .nav-tabs { display: flex; gap: 4px; margin-right: 6px; }
+  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
+  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
+  select { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 260px; }
   .stat { font-weight: 600; color: #7dd3fc; font-size: 13px; }
   button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
   button:hover { background: #3b475c; }
@@ -1848,6 +1996,12 @@ _ROI_PICKER_HTML = """<!doctype html>
 </head>
 <body>
 <header>
+  <nav id="studioNav" class="nav-tabs" style="display:none">
+    <a class="nav-tab" href="/">Labeler</a>
+    <a class="nav-tab active" href="/roi">ROI Picker</a>
+    <a class="nav-tab" href="/audit">Audit Report</a>
+  </nav>
+  <select id="clipSelect" style="display:none" onchange="onClipChange()"></select>
   <button onclick="stepFrame(-15)">&larr; -15 (P)</button>
   <input id="frameSlider" type="range" min="0" max="0" value="0" oninput="onSlider()" />
   <button onclick="stepFrame(15)">+15 (N) &rarr;</button>
@@ -1866,6 +2020,8 @@ _ROI_PICKER_HTML = """<!doctype html>
 <script>
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
+const STUDIO_MODE = __STUDIO_MODE__;
+let selectedVideo = '';
 let meta = {width: 1280, height: 720, total_frames: 1, initial_frame: 0, hysteresis_px: 16, roi: {x_min: 0.05, x_max: 0.95, y_min: 0.45, y_max: 0.75, line_x: 0.5}};
 let frameIdx = 0;
 let roi = {x1: 64, y1: 324, x2: 1216, y2: 540};
@@ -2014,7 +2170,9 @@ function loadFrame(idx) {
     canvas.height = imgObj.naturalHeight;
     redraw();
   };
-  imgObj.src = `/frame?idx=${frameIdx}&t=${Date.now()}`;
+  imgObj.src = STUDIO_MODE
+    ? `/api/roi/frame?video=${encodeURIComponent(selectedVideo)}&idx=${frameIdx}&t=${Date.now()}`
+    : `/frame?idx=${frameIdx}&t=${Date.now()}`;
 }
 
 function stepFrame(delta) { loadFrame(frameIdx + delta); }
@@ -2090,7 +2248,7 @@ canvas.addEventListener('contextmenu', (e) => {
 
 async function saveRoi() {
   const payload = normalizedRoi();
-  const res = await fetch('/api/save', {
+  const res = await fetch(STUDIO_MODE ? '/api/roi/save' : '/api/save', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(payload),
@@ -2100,14 +2258,11 @@ async function saveRoi() {
   else toast(data.error || 'Failed to save ROI', '#b91c1c');
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'n' || e.key === 'N' || e.key === 'ArrowRight') stepFrame(15);
-  else if (e.key === 'p' || e.key === 'P' || e.key === 'ArrowLeft') stepFrame(-15);
-  else if (e.key === 'Enter') saveRoi();
-});
-
-(async function init() {
-  const res = await fetch('/api/meta');
+async function loadSelectedVideoMeta() {
+  const url = STUDIO_MODE
+    ? `/api/roi/meta?video=${encodeURIComponent(selectedVideo)}`
+    : '/api/meta';
+  const res = await fetch(url);
   meta = await res.json();
   document.getElementById('frameSlider').max = String(Math.max(0, meta.total_frames - 1));
   const r = meta.roi;
@@ -2118,7 +2273,41 @@ window.addEventListener('keydown', (e) => {
     y2: Math.round(r.y_max * meta.height),
   };
   lineX = Math.round(r.line_x * meta.width);
-  loadFrame(meta.initial_frame || 0);
+  if (!STUDIO_MODE || selectedVideo) loadFrame(meta.initial_frame || 0);
+}
+
+async function onClipChange() {
+  selectedVideo = document.getElementById('clipSelect').value;
+  await loadSelectedVideoMeta();
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'SELECT') return;
+  if (e.key === 'n' || e.key === 'N' || e.key === 'ArrowRight') stepFrame(15);
+  else if (e.key === 'p' || e.key === 'P' || e.key === 'ArrowLeft') stepFrame(-15);
+  else if (e.key === 'Enter') saveRoi();
+});
+
+(async function init() {
+  if (STUDIO_MODE) {
+    document.getElementById('studioNav').style.display = 'flex';
+    const sel = document.getElementById('clipSelect');
+    sel.style.display = 'inline-block';
+    const res = await fetch('/api/roi/clips');
+    const data = await res.json();
+    sel.innerHTML = '';
+    for (const c of (data.clips || [])) {
+      const opt = document.createElement('option');
+      opt.value = c;
+      opt.textContent = c.replace('output/clips/', '');
+      sel.appendChild(opt);
+    }
+    if (data.clips && data.clips.length) {
+      selectedVideo = data.clips[0];
+      sel.value = selectedVideo;
+    }
+  }
+  await loadSelectedVideoMeta();
 })();
 </script>
 </body>
@@ -2170,7 +2359,7 @@ def create_roi_picker_server(
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
             if parsed.path == "/":
-                body = _ROI_PICKER_HTML.encode("utf-8")
+                body = _ROI_PICKER_HTML.replace("__STUDIO_MODE__", "false").encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
