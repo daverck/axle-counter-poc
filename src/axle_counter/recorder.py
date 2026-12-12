@@ -6,13 +6,51 @@ from collections import deque
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import platform
+import subprocess
 import time
-from typing import Callable
+from typing import Any, Callable
 
 import cv2
 import numpy as np
 
 from axle_counter.models import AppConfig
+
+
+def get_clock_sync_status() -> dict[str, Any]:
+    """Query OS NTP clock synchronization status (Linux timedatectl / Windows w32tm)."""
+    checked_utc = datetime.now(timezone.utc).isoformat()
+    system = platform.system().lower()
+    try:
+        if system == "linux":
+            res = subprocess.run(
+                ["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                capture_output=True,
+                timeout=1.5,
+            )
+            if res.returncode == 0 and res.stdout is not None:
+                val = res.stdout.decode("utf-8", errors="replace").strip().lower()
+                if val in ("yes", "true", "1"):
+                    return {"ntp_synced": True, "source": "timedatectl", "checked_utc": checked_utc}
+                if val in ("no", "false", "0"):
+                    return {"ntp_synced": False, "source": "timedatectl", "checked_utc": checked_utc}
+        elif system == "windows":
+            res = subprocess.run(
+                ["w32tm", "/query", "/status"],
+                capture_output=True,
+                timeout=1.5,
+            )
+            if res.returncode == 0 and res.stdout is not None:
+                out = res.stdout.decode("utf-8", errors="replace").lower()
+                local_only = ("local cmos clock" in out) or ("free-running" in out) or ("horloge cmos locale" in out)
+                return {
+                    "ntp_synced": not local_only,
+                    "source": "w32tm",
+                    "checked_utc": checked_utc,
+                }
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"ntp_synced": None, "source": "unavailable", "checked_utc": checked_utc}
 
 
 def _open_capture(uri: str) -> cv2.VideoCapture:
@@ -85,6 +123,7 @@ class RingBufferRecorder:
                         "fps": fps,
                         "frame_count": active_frames_written,
                         "source_uri": uri,
+                        "clock_sync": get_clock_sync_status(),
                     }
                     active_clip_path.with_suffix(".json").write_text(
                         json.dumps(meta, indent=2), encoding="utf-8"

@@ -425,6 +425,13 @@ def test_watch_daemon_records_counts_and_writes_heartbeat(tmp_path: Path) -> Non
     assert hb["total_axles"] == 6
     assert hb["last_passage"]["axle_count"] == 6
     assert hb["status"] == "stopped"
+    assert "clock_sync" in hb
+    assert "ntp_synced" in hb["clock_sync"]
+    sidecars = list((tmp_path / "clips").glob("*.json"))
+    assert len(sidecars) == 1
+    sidecar_data = json.loads(sidecars[0].read_text(encoding="utf-8"))
+    assert "clock_sync" in sidecar_data
+    assert "checked_utc" in sidecar_data["clock_sync"]
 
 
 def test_disk_guard_prunes_oldest_clips_above_threshold(tmp_path: Path) -> None:

@@ -19,7 +19,7 @@ from axle_counter.counter import (
     write_passages_csv,
 )
 from axle_counter.models import AppConfig, PassageEvent
-from axle_counter.recorder import RingBufferRecorder
+from axle_counter.recorder import RingBufferRecorder, get_clock_sync_status
 
 
 def _disk_usage_percent(path: Path, disk_usage_fn: Callable[[Path], tuple[int, int, int]]) -> float:
@@ -101,6 +101,7 @@ def _write_heartbeat(
         "total_axles": total_axles,
         "pruned_files": pruned_files,
         "disk_usage_percent": disk_usage_pct,
+        "clock_sync": get_clock_sync_status(),
         "last_passage": (
             {
                 "passage_id": last_event.passage_id,
