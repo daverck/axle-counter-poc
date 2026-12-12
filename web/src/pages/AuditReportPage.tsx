@@ -5,9 +5,10 @@ import type { AuditRow, AuditSummary, HeartbeatData, StudioRoute } from '../type
 
 interface AuditReportPageProps {
   onNavigate: (route: StudioRoute) => void;
+  onOpenShortcuts: () => void;
 }
 
-export function AuditReportPage({ onNavigate }: AuditReportPageProps) {
+export function AuditReportPage({ onNavigate, onOpenShortcuts }: AuditReportPageProps) {
   const [camCsv, setCamCsv] = useState('output/camera_passages.csv');
   const [fbgCsv, setFbgCsv] = useState('output/synth/fbg_passages.csv');
   const [tolerance, setTolerance] = useState('15');
@@ -96,6 +97,7 @@ export function AuditReportPage({ onNavigate }: AuditReportPageProps) {
       <AppBar
         activeRoute="/audit"
         onNavigate={onNavigate}
+        onOpenShortcuts={onOpenShortcuts}
         rightSlot={
           <button type="button" className="primary" onClick={() => void loadAudit()}>
             Run Cross-Check

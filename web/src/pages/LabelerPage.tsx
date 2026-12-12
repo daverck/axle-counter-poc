@@ -6,6 +6,7 @@ import type { Box, DatasetInfo, FrameItem, StudioRoute } from '../types';
 interface LabelerPageProps {
   onNavigate: (route: StudioRoute) => void;
   onToast: (message: string, color?: string) => void;
+  onOpenShortcuts: () => void;
 }
 
 const PALETTE = ['#22c55e', '#38bdf8', '#f97316', '#e879f9', '#facc15', '#fb7185', '#2dd4bf'];
@@ -13,7 +14,7 @@ const PALETTE = ['#22c55e', '#38bdf8', '#f97316', '#e879f9', '#facc15', '#fb7185
 type FilterMode = 'all' | 'prelabeled' | 'unlabeled' | 'labeled';
 type SplitMode = 'block' | 'random' | 'group';
 
-export function LabelerPage({ onNavigate, onToast }: LabelerPageProps) {
+export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [datasets, setDatasets] = useState<Record<string, DatasetInfo>>({});
@@ -953,6 +954,7 @@ export function LabelerPage({ onNavigate, onToast }: LabelerPageProps) {
       <AppBar
         activeRoute="/"
         onNavigate={onNavigate}
+        onOpenShortcuts={onOpenShortcuts}
         rightSlot={
           <>
             <button
@@ -1194,7 +1196,7 @@ export function LabelerPage({ onNavigate, onToast }: LabelerPageProps) {
           )}
         </aside>
 
-        <div className="stage">
+        <main className="stage">
           <div className="canvas-wrap">
             <canvas
               ref={canvasRef}
@@ -1210,12 +1212,12 @@ export function LabelerPage({ onNavigate, onToast }: LabelerPageProps) {
           </div>
           <footer className="studio-footer">
             <div>
-              <b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Mid/Alt+Drag:</b> Pan &nbsp;|&nbsp; <b>Shift+Drag (E):</b> Superpose
-              &nbsp;|&nbsp; <b>Handles:</b> Resize &nbsp;|&nbsp; <b>Ctrl+Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip
+              <b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Shift+Drag:</b> Superpose &nbsp;|&nbsp; Press <kbd>?</kbd> for all
+              shortcuts
             </div>
             <div>{currentItem ? `${activeDataset}/${activeSplit}/${currentItem.name}` : ''}</div>
           </footer>
-        </div>
+        </main>
       </div>
     </div>
   );

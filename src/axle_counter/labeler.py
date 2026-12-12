@@ -515,10 +515,10 @@ def create_labeler_server(
                 fbg_csv = Path(qs.get("fbg_csv", ["output/synth/fbg_passages.csv"])[0])
                 tol = float(qs.get("tolerance", ["15.0"])[0])
                 if not cam_csv.exists():
-                    self._send_json({"ok": False, "error": f"Camera CSV not found: {cam_csv}"}, status=404)
+                    self._send_json({"ok": False, "error": f"Camera CSV not found: {cam_csv}"})
                     return
                 if not fbg_csv.exists():
-                    self._send_json({"ok": False, "error": f"FBG CSV not found: {fbg_csv}"}, status=404)
+                    self._send_json({"ok": False, "error": f"FBG CSV not found: {fbg_csv}"})
                     return
                 rows = compare_csvs(cam_csv, fbg_csv, tolerance_seconds=tol)
                 matches = sum(1 for r in rows if r.status == "MATCH")

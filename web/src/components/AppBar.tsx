@@ -5,6 +5,7 @@ interface AppBarProps {
   activeRoute: StudioRoute;
   onNavigate: (route: StudioRoute) => void;
   showNav?: boolean;
+  onOpenShortcuts?: () => void;
   rightSlot?: ReactNode;
 }
 
@@ -14,13 +15,13 @@ const TABS: { route: StudioRoute; label: string }[] = [
   { route: '/audit', label: 'Audit Report' },
 ];
 
-export function AppBar({ activeRoute, onNavigate, showNav = true, rightSlot }: AppBarProps) {
+export function AppBar({ activeRoute, onNavigate, showNav = true, onOpenShortcuts, rightSlot }: AppBarProps) {
   return (
     <header className="appbar">
-      <div className="brand">
+      <h1 className="brand">
         <span className="brand-dot" aria-hidden="true" />
         Axle Counter Studio
-      </div>
+      </h1>
       {showNav && (
         <nav className="toggle-group" aria-label="Studio Views">
           {TABS.map((tab) => {
@@ -49,7 +50,19 @@ export function AppBar({ activeRoute, onNavigate, showNav = true, rightSlot }: A
           })}
         </nav>
       )}
-      {rightSlot && <div className="appbar-right">{rightSlot}</div>}
+      <div className="appbar-right">
+        {rightSlot}
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+          >
+            ?
+          </button>
+        )}
+      </div>
     </header>
   );
 }

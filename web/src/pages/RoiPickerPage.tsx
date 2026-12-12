@@ -7,6 +7,7 @@ interface RoiPickerPageProps {
   onNavigate: (route: StudioRoute) => void;
   standalone?: boolean;
   onToast: (message: string, color?: string) => void;
+  onOpenShortcuts: () => void;
 }
 
 interface PixelRoi {
@@ -50,7 +51,7 @@ function getPixelRoiHandles(r: PixelRoi) {
   };
 }
 
-export function RoiPickerPage({ onNavigate, standalone = false, onToast }: RoiPickerPageProps) {
+export function RoiPickerPage({ onNavigate, standalone = false, onToast, onOpenShortcuts }: RoiPickerPageProps) {
   const studioMode = !standalone;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -377,6 +378,7 @@ export function RoiPickerPage({ onNavigate, standalone = false, onToast }: RoiPi
         activeRoute="/roi"
         onNavigate={onNavigate}
         showNav={studioMode}
+        onOpenShortcuts={onOpenShortcuts}
         rightSlot={
           <>
             <button
@@ -437,6 +439,8 @@ export function RoiPickerPage({ onNavigate, standalone = false, onToast }: RoiPi
       <main className="roi-stage">
         <canvas
           ref={canvasRef}
+          width={1280}
+          height={720}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onContextMenu={handleContextMenu}
