@@ -9,6 +9,7 @@ import yaml
 
 from axle_counter.compare import compare_csvs, format_report
 from axle_counter.counter import count_clip, write_passages_csv
+from axle_counter.eval import evaluate_clips, format_eval_report, load_ground_truth, save_eval_json
 from axle_counter.labeler import build_yolo_split, extract_frames, run_interactive_labeler, run_roi_picker
 from axle_counter.models import AppConfig
 from axle_counter.recorder import RingBufferRecorder
@@ -76,6 +77,28 @@ def _cmd_compare(args: argparse.Namespace, config: AppConfig) -> None:
     tol = args.tolerance if args.tolerance is not None else config.compare.tolerance_seconds
     rows = compare_csvs(args.camera_csv, args.fbg_csv, tolerance_seconds=tol)
     print(format_report(rows))
+
+
+def _cmd_eval(args: argparse.Namespace, config: AppConfig) -> None:
+    if args.weights:
+        config.counter.yolo.weights = args.weights
+    if args.tracker is not None:
+        config.counter.yolo.tracker = args.tracker
+    if args.conf is not None:
+        config.counter.yolo.confidence = args.conf
+
+    specs = load_ground_truth(args.manifest)
+    summary = evaluate_clips(
+        specs,
+        config=config,
+        backend=args.backend,
+        save_debug_video=args.save_debug_video,
+        only_name=args.only,
+    )
+    print(format_eval_report(summary))
+    if args.out_json:
+        out_p = save_eval_json(summary, args.out_json)
+        print(f"\nSaved JSON report to {out_p}")
 
 
 def _cmd_train(args: argparse.Namespace) -> None:
@@ -226,6 +249,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("fbg_csv")
     p_cmp.add_argument("--tolerance", type=float, default=None)
 
+    p_eval = sub.add_parser("eval", help="Benchmark axle counting against ground_truth_clips.yaml")
+    p_eval.add_argument("manifest", nargs="?", default="ground_truth_clips.yaml", help="Path to ground-truth YAML")
+    p_eval.add_argument("--backend", choices=["classical", "yolo"], default="yolo")
+    p_eval.add_argument("--weights", default=None, help="YOLO weights path (.pt/.onnx/.ncnn)")
+    p_eval.add_argument("--tracker", default=None, help="Ultralytics tracker (bytetrack.yaml, botsort.yaml, or none)")
+    p_eval.add_argument("--conf", type=float, default=None, help="YOLO confidence threshold")
+    p_eval.add_argument("--only", default=None, help="Evaluate only a single named clip")
+    p_eval.add_argument("--save-debug-video", action="store_true", help="Write annotated debug MP4s during eval")
+    p_eval.add_argument("--out-json", default=None, help="Save benchmark summary to a JSON file")
+
     p_ext = sub.add_parser("extract-frames", help="Extract frames from a video or folder for labeling")
     p_ext.add_argument("input", help="Path to an MP4 clip or folder of MP4 clips")
     p_ext.add_argument("--out-dir", default="datasets/eu_trains")
@@ -279,6 +312,8 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_roi_picker(args)
     elif args.command == "compare":
         _cmd_compare(args, config)
+    elif args.command == "eval":
+        _cmd_eval(args, config)
     elif args.command == "demo":
         _cmd_demo(args, config)
 

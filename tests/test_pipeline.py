@@ -11,6 +11,7 @@ import pytest
 
 from axle_counter.compare import compare_csvs, format_report
 from axle_counter.counter import LineCrossingTracker, YoloWheelDetector, count_clip, write_passages_csv
+from axle_counter.eval import evaluate_clips, format_eval_report, load_ground_truth, save_eval_json
 from axle_counter.labeler import (
     LabeledBox,
     build_yolo_split,
@@ -325,6 +326,56 @@ def test_roi_picker_http_server_reads_frame_and_saves_config(tmp_path: Path) -> 
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_eval_benchmark_reports_exact_mae_and_missing_clips(tmp_path: Path) -> None:
+    import json
+
+    import yaml
+
+    c1 = tmp_path / "c1.mp4"
+    c2 = tmp_path / "c2.mp4"
+    generate_synthetic_clip(SynthTrainSpec(name="c1", num_axles=4, direction="L->R"), c1)
+    generate_synthetic_clip(SynthTrainSpec(name="c2", num_axles=8, direction="R->L"), c2)
+
+    manifest = tmp_path / "gt.yaml"
+    manifest.write_text(
+        yaml.safe_dump(
+            {
+                "clips": [
+                    {"name": "exact_clip", "path": str(c1), "expected_axles": 4, "expected_direction": "L->R", "enabled": True},
+                    {"name": "off_by_one", "path": str(c2), "expected_axles": 7, "expected_direction": "R->L", "enabled": True},
+                    {"name": "missing_clip", "path": str(tmp_path / "nope.mp4"), "expected_axles": 6, "enabled": True},
+                    {"name": "disabled_clip", "path": str(c1), "expected_axles": 4, "enabled": False},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    specs = load_ground_truth(manifest)
+    summary = evaluate_clips(specs, config=AppConfig(), backend="classical", save_debug_video=False)
+
+    assert summary.evaluated_count == 2
+    assert summary.exact_matches == 1
+    assert summary.mae == 0.5
+    assert summary.max_abs_error == 1
+    statuses = {r.name: r.status for r in summary.results}
+    assert statuses == {
+        "exact_clip": "EXACT",
+        "off_by_one": "ERROR",
+        "missing_clip": "MISSING",
+        "disabled_clip": "SKIPPED",
+    }
+
+    report = format_eval_report(summary)
+    assert "Exact: 1/2 (50.0%)" in report
+    assert "MAE: 0.50" in report
+
+    out_json = save_eval_json(summary, tmp_path / "eval.json")
+    loaded = json.loads(out_json.read_text(encoding="utf-8"))
+    assert loaded["exact_matches"] == 1
+
 
 
 

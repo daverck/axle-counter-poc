@@ -1,0 +1,52 @@
+# Ground-truth manifest for real-clip axle-counting evaluation (`uv run axle-counter eval`)
+# Set `enabled: true` and fill in `expected_axles` once you have hand-counted a clip.
+# Use `uv run axle-counter roi-picker <clip>` to find per-clip ROI coordinates if needed.
+
+clips:
+  - name: sncb_desiro_station
+    path: output/clips/4b079767-53ab-4330-9be2-8e6dbf0801ba.mp4
+    expected_axles: 6
+    expected_direction: R->L
+    roi:
+      x_min: 0.05
+      x_max: 0.95
+      y_min: 0.45
+      y_max: 0.75
+      line_x: 0.50
+    enabled: true
+
+  - name: yt_03_5rCX4KKsNIM
+    path: output/clips/youtube/yt_03_5rCX4KKsNIM.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false
+
+  - name: yt_03b_5rCX4KKsNIM
+    path: output/clips/youtube/yt_03b_5rCX4KKsNIM.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false
+
+  - name: yt_04_5riaYNKJtu8
+    path: output/clips/youtube/yt_04_5riaYNKJtu8.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false
+
+  - name: yt_06_U3w1jgi5Sv4
+    path: output/clips/youtube/yt_06_U3w1jgi5Sv4.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false
+
+  - name: yt_02_L-BTamDp-xQ
+    path: output/clips/youtube/yt_02_L-BTamDp-xQ.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false
+
+  - name: yt_10_nahQPTN0qsA
+    path: output/clips/youtube/yt_10_nahQPTN0qsA.mp4
+    expected_axles: null
+    expected_direction: null
+    enabled: false

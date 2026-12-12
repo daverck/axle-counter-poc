@@ -53,6 +53,9 @@ uv run axle-counter count output/clips --backend classical
 # Cross-check camera counts against Bragg fiber (FBG) counts
 uv run axle-counter compare output/camera_passages.csv output/synth/fbg_passages.csv
 
+# Benchmark model/tracker accuracy against hand-counted real clips (ground_truth_clips.yaml)
+uv run axle-counter eval --weights models/eu_wheel_v2.pt --tracker bytetrack.yaml
+
 # Extract frames, label in browser, and train a custom YOLO11n wheel detector
 uv run axle-counter extract-frames output/clips --out-dir datasets/eu_trains --per-video-max 20
 uv run axle-counter label datasets/eu_trains
