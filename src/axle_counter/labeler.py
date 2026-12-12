@@ -1574,20 +1574,23 @@ _ROI_PICKER_HTML = """<!doctype html>
   <canvas id="canvas"></canvas>
 </main>
 <footer>
-  <div><b>Left-Drag:</b> Draw cyan ROI box &nbsp;|&nbsp; <b>Right-Click (or Line mode):</b> Place yellow counting line &nbsp;|&nbsp; <b>P / N:</b> Step frame</div>
+  <div><b>Drag white handles:</b> Resize ROI edges &nbsp;|&nbsp; <b>Drag yellow line (or Right-Click):</b> Move counting line &nbsp;|&nbsp; <b>Drag empty:</b> New ROI &nbsp;|&nbsp; <b>P / N:</b> Step frame</div>
   <div id="coords"></div>
 </footer>
 <div id="toast"></div>
 <script>
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
-let meta = {width: 1280, height: 720, total_frames: 1, initial_frame: 0, roi: {x_min: 0.05, x_max: 0.95, y_min: 0.45, y_max: 0.75, line_x: 0.5}};
+let meta = {width: 1280, height: 720, total_frames: 1, initial_frame: 0, hysteresis_px: 16, roi: {x_min: 0.05, x_max: 0.95, y_min: 0.45, y_max: 0.75, line_x: 0.5}};
 let frameIdx = 0;
 let roi = {x1: 64, y1: 324, x2: 1216, y2: 540};
 let lineX = 640;
 let lineMode = false;
-let dragging = false;
+// Interaction mode: 'none' | 'draw' | 'resize' | 'line'
+let mode = 'none';
+let resizeHandle = '';
 let startPt = null;
+let origRoi = null;
 let imgObj = new Image();
 
 function toast(msg, color='#16a34a') {
@@ -1605,13 +1608,58 @@ function toggleLineMode() {
   btn.classList.toggle('primary', lineMode);
 }
 
+function getScaleFactor() {
+  const rect = canvas.getBoundingClientRect();
+  return rect.width > 0 ? canvas.width / rect.width : 1;
+}
+
+function normRect() {
+  return {
+    x1: Math.min(roi.x1, roi.x2),
+    y1: Math.min(roi.y1, roi.y2),
+    x2: Math.max(roi.x1, roi.x2),
+    y2: Math.max(roi.y1, roi.y2),
+  };
+}
+
+function getRoiHandles() {
+  const r = normRect();
+  const mx = (r.x1 + r.x2) / 2, my = (r.y1 + r.y2) / 2;
+  return {
+    nw: {x: r.x1, y: r.y1, cursor: 'nwse-resize'},
+    n:  {x: mx,   y: r.y1, cursor: 'ns-resize'},
+    ne: {x: r.x2, y: r.y1, cursor: 'nesw-resize'},
+    e:  {x: r.x2, y: my,   cursor: 'ew-resize'},
+    se: {x: r.x2, y: r.y2, cursor: 'nwse-resize'},
+    s:  {x: mx,   y: r.y2, cursor: 'ns-resize'},
+    sw: {x: r.x1, y: r.y2, cursor: 'nesw-resize'},
+    w:  {x: r.x1, y: my,   cursor: 'ew-resize'},
+  };
+}
+
+function hitTestRoi(pt) {
+  const tol = Math.max(8, Math.round(11 * getScaleFactor()));
+  const handles = getRoiHandles();
+  for (const [hname, hp] of Object.entries(handles)) {
+    if (Math.abs(pt.x - hp.x) <= tol && Math.abs(pt.y - hp.y) <= tol) {
+      return {type: 'handle', handle: hname, cursor: hp.cursor};
+    }
+  }
+  const r = normRect();
+  if (Math.abs(pt.x - lineX) <= tol && pt.y >= r.y1 && pt.y <= r.y2) {
+    return {type: 'line', handle: '', cursor: 'ew-resize'};
+  }
+  return {type: 'empty', handle: '', cursor: 'crosshair'};
+}
+
 function normalizedRoi() {
+  const r = normRect();
   const w = Math.max(1, meta.width), h = Math.max(1, meta.height);
   return {
-    x_min: Number((Math.min(roi.x1, roi.x2) / w).toFixed(4)),
-    x_max: Number((Math.max(roi.x1, roi.x2) / w).toFixed(4)),
-    y_min: Number((Math.min(roi.y1, roi.y2) / h).toFixed(4)),
-    y_max: Number((Math.max(roi.y1, roi.y2) / h).toFixed(4)),
+    x_min: Number((r.x1 / w).toFixed(4)),
+    x_max: Number((r.x2 / w).toFixed(4)),
+    y_min: Number((r.y1 / h).toFixed(4)),
+    y_max: Number((r.y2 / h).toFixed(4)),
     line_x: Number((lineX / w).toFixed(4)),
   };
 }
@@ -1621,25 +1669,54 @@ function redraw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(imgObj, 0, 0);
 
-  const x1 = Math.min(roi.x1, roi.x2), x2 = Math.max(roi.x1, roi.x2);
-  const y1 = Math.min(roi.y1, roi.y2), y2 = Math.max(roi.y1, roi.y2);
-  const lw = Math.max(2, Math.round(canvas.width / 420));
+  const r = normRect();
+  const sf = getScaleFactor();
+  const lw = Math.max(2, Math.round(2 * sf));
+  const hSize = Math.max(5, Math.round(5.5 * sf));
 
+  // Cyan ROI box
   ctx.lineWidth = lw;
   ctx.strokeStyle = '#38bdf8';
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
-  ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
-  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.10)';
+  ctx.fillRect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
+  ctx.strokeRect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
 
+  // Orange hysteresis trigger band (line_x +/- hysteresis_px)
+  const hpx = Math.max(0, meta.hysteresis_px || 0);
+  if (hpx > 0) {
+    const bx1 = Math.max(r.x1, lineX - hpx);
+    const bx2 = Math.min(r.x2, lineX + hpx);
+    ctx.fillStyle = 'rgba(251, 146, 60, 0.18)';
+    ctx.fillRect(bx1, r.y1, Math.max(0, bx2 - bx1), r.y2 - r.y1);
+    ctx.strokeStyle = '#fb923c';
+    ctx.lineWidth = Math.max(1, Math.round(1.5 * sf));
+    ctx.beginPath();
+    ctx.moveTo(bx1, r.y1); ctx.lineTo(bx1, r.y2);
+    ctx.moveTo(bx2, r.y1); ctx.lineTo(bx2, r.y2);
+    ctx.stroke();
+  }
+
+  // Yellow center counting line
+  ctx.lineWidth = lw;
   ctx.strokeStyle = '#facc15';
   ctx.beginPath();
-  ctx.moveTo(lineX, y1);
-  ctx.lineTo(lineX, y2);
+  ctx.moveTo(lineX, r.y1);
+  ctx.lineTo(lineX, r.y2);
   ctx.stroke();
+
+  // 8 draggable white resize handles on ROI
+  const handles = getRoiHandles();
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(1, Math.round(1.2 * sf));
+  for (const hp of Object.values(handles)) {
+    ctx.fillRect(hp.x - hSize, hp.y - hSize, hSize * 2, hSize * 2);
+    ctx.strokeRect(hp.x - hSize, hp.y - hSize, hSize * 2, hSize * 2);
+  }
 
   const nr = normalizedRoi();
   document.getElementById('coords').innerHTML =
-    `<code>y_min=${nr.y_min}, y_max=${nr.y_max}, line_x=${nr.line_x}</code> &nbsp;(--roi-y ${nr.y_min},${nr.y_max})`;
+    `<code>y_min=${nr.y_min}, y_max=${nr.y_max}, line_x=${nr.line_x} (±${hpx}px)</code> &nbsp;(--roi-y ${nr.y_min},${nr.y_max})`;
 }
 
 function loadFrame(idx) {
@@ -1671,23 +1748,52 @@ canvas.addEventListener('mousedown', (e) => {
   const pt = toImgCoords(e);
   if (lineMode) {
     lineX = pt.x;
+    mode = 'line';
     redraw();
     return;
   }
-  dragging = true;
+  const hit = hitTestRoi(pt);
   startPt = pt;
-  roi = {x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y};
+  if (hit.type === 'handle') {
+    mode = 'resize';
+    resizeHandle = hit.handle;
+    origRoi = normRect();
+  } else if (hit.type === 'line') {
+    mode = 'line';
+    lineX = pt.x;
+  } else {
+    mode = 'draw';
+    roi = {x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y};
+  }
   redraw();
 });
 canvas.addEventListener('mousemove', (e) => {
-  if (!dragging) return;
   const pt = toImgCoords(e);
-  roi = {x1: startPt.x, y1: startPt.y, x2: pt.x, y2: pt.y};
+  if (mode === 'none') {
+    canvas.style.cursor = lineMode ? 'ew-resize' : hitTestRoi(pt).cursor;
+    return;
+  }
+  if (mode === 'line') {
+    lineX = pt.x;
+  } else if (mode === 'resize' && origRoi) {
+    const r = {...origRoi};
+    if (resizeHandle.includes('w')) r.x1 = pt.x;
+    if (resizeHandle.includes('e')) r.x2 = pt.x;
+    if (resizeHandle.includes('n')) r.y1 = pt.y;
+    if (resizeHandle.includes('s')) r.y2 = pt.y;
+    roi = r;
+  } else if (mode === 'draw' && startPt) {
+    roi = {x1: startPt.x, y1: startPt.y, x2: pt.x, y2: pt.y};
+  }
   redraw();
 });
 window.addEventListener('mouseup', (e) => {
-  if (e.button === 0 && dragging) {
-    dragging = false;
+  if (e.button === 0 && mode !== 'none') {
+    const r = normRect();
+    roi = {x1: r.x1, y1: r.y1, x2: Math.max(r.x1 + 10, r.x2), y2: Math.max(r.y1 + 10, r.y2)};
+    mode = 'none';
+    resizeHandle = '';
+    origRoi = null;
     redraw();
   }
 });
@@ -1752,10 +1858,14 @@ def create_roi_picker_server(
 
     cfg_p = Path(config_path)
     init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
+    hysteresis_px = 16
     if cfg_p.exists():
         raw_cfg = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
         if isinstance(raw_cfg.get("roi"), dict):
             init_roi.update(raw_cfg["roi"])
+        trk = (raw_cfg.get("counter") or {}).get("tracker") or {}
+        if "hysteresis_px" in trk:
+            hysteresis_px = int(trk["hysteresis_px"])
 
     saved_state: dict = {"roi": dict(init_roi)}
 
@@ -1790,6 +1900,7 @@ def create_roi_picker_server(
                         "height": height,
                         "total_frames": total_frames,
                         "initial_frame": min(total_frames - 1, int(total_frames * 0.15)),
+                        "hysteresis_px": hysteresis_px,
                         "roi": saved_state["roi"],
                         "config_path": str(cfg_p),
                     }
