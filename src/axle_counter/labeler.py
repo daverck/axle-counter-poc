@@ -349,98 +349,164 @@ _LABELER_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Axle Counter YOLO Labeler</title>
+<title>Axle Counter Studio — Labeler</title>
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; display: flex; flex-direction: column; height: 100vh; user-select: none; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; background: #1e232b; border-bottom: 1px solid #2e3542; }
-  .group { display: flex; align-items: center; gap: 6px; }
-  label { font-size: 12px; color: #94a3b8; }
-  select { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 240px; }
-  .stat { font-weight: 600; color: #7dd3fc; font-size: 13px; margin-left: auto; margin-right: 6px; }
-  .nav-tabs { display: flex; gap: 4px; margin-right: 8px; }
-  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
-  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
-  button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
-  button:hover { background: #3b475c; }
-  button.primary { background: #0284c7; border-color: #0369a1; }
-  button.primary:hover { background: #0369a1; }
-  button.success { background: #16a34a; border-color: #15803d; }
-  button.success:hover { background: #15803d; }
-  button.danger { background: #b91c1c; border-color: #991b1b; }
-  button.dirty { border-color: #facc15; color: #fde047; }
-  .progress-bar { height: 5px; width: 100%; background: #262e3d; display: flex; overflow: hidden; }
+  :root {
+    --bg: #0f1318;
+    --surface: #171c24;
+    --surface-2: #1f2631;
+    --border: #2c3545;
+    --text: #e6edf3;
+    --muted: #8b98a9;
+    --accent: #38bdf8;
+    --accent-bg: #0284c7;
+    --accent-hover: #0369a1;
+    --success: #16a34a;
+    --danger: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; user-select: none; overflow: hidden; }
+  /* Unified App Bar */
+  .appbar { display: flex; align-items: center; gap: 14px; padding: 0 16px; height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 14px; letter-spacing: 0.02em; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(56,189,248,0.7); }
+  /* Angular Material-style segmented button toggle */
+  .toggle-group { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .toggle-btn { text-decoration: none; color: var(--muted); padding: 6px 14px; font-size: 13px; font-weight: 600; border: none; border-right: 1px solid var(--border); background: transparent; cursor: pointer; transition: background 0.15s, color 0.15s; display: inline-flex; align-items: center; gap: 6px; }
+  .toggle-btn:last-child { border-right: none; }
+  .toggle-btn:hover { background: var(--surface-2); color: var(--text); }
+  .toggle-btn.active { background: var(--accent-bg); color: #ffffff; }
+  .appbar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .stat-pill { font-size: 12px; font-weight: 600; color: var(--accent); background: rgba(56,189,248,0.10); border: 1px solid rgba(56,189,248,0.25); padding: 5px 10px; border-radius: 999px; }
+  /* Progress Bar */
+  .progress-bar { height: 4px; width: 100%; background: var(--surface-2); display: flex; flex-shrink: 0; }
   .pb-reviewed { background: #22c55e; height: 100%; transition: width 0.2s; }
   .pb-pre { background: #f59e0b; height: 100%; transition: width 0.2s; }
-  main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 10px; position: relative; }
-  canvas { width: 100%; height: 100%; border: 2px solid #334155; border-radius: 4px; background: #0b0d11; display: block; }
-  footer { padding: 7px 14px; background: #1e232b; border-top: 1px solid #2e3542; font-size: 12px; color: #94a3b8; display: flex; justify-content: space-between; gap: 12px; }
-  #toast { position: fixed; bottom: 44px; right: 20px; background: #16a34a; color: #fff; padding: 10px 16px; border-radius: 6px; display: none; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.45); z-index: 99; }
+  /* Workspace Grid */
+  .workspace { flex: 1; display: flex; min-height: 0; }
+  aside.sidebar { width: 276px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .section { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .sec-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 13px; outline: none; }
+  select:focus { border-color: var(--accent); }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; cursor: pointer; font-size: 12.5px; font-weight: 500; transition: background 0.15s, border-color 0.15s; }
+  button:hover { background: #283241; border-color: #475569; }
+  button.primary { background: var(--accent-bg); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.success { background: var(--success); border-color: #15803d; color: #fff; font-weight: 600; }
+  button.success:hover { background: #15803d; }
+  button.danger { background: rgba(220,38,38,0.16); border-color: rgba(220,38,38,0.45); color: #fca5a5; }
+  button.danger:hover { background: rgba(220,38,38,0.30); }
+  button.dirty { border-color: #facc15; color: #fde047; }
+  button.full { width: 100%; }
+  /* Canvas stage */
+  .stage { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+  .canvas-wrap { flex: 1; padding: 10px; min-height: 0; position: relative; }
+  canvas { width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 8px; background: #090b0f; display: block; }
+  footer { padding: 7px 14px; background: var(--surface); border-top: 1px solid var(--border); font-size: 11.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+  #toast { position: fixed; bottom: 42px; right: 20px; background: var(--success); color: #fff; padding: 10px 16px; border-radius: 8px; display: none; font-weight: 600; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,0.45); z-index: 99; }
 </style>
 </head>
 <body>
-<header>
-  <nav class="nav-tabs">
-    <a class="nav-tab active" href="/">Labeler</a>
-    <a class="nav-tab" href="/roi">ROI Picker</a>
-    <a class="nav-tab" href="/audit">Audit Report</a>
+<header class="appbar">
+  <div class="brand"><span class="brand-dot"></span>Axle Counter Studio</div>
+  <nav class="toggle-group" aria-label="Studio Views">
+    <a class="toggle-btn active" href="/">Labeler</a>
+    <a class="toggle-btn" href="/roi">ROI Picker</a>
+    <a class="toggle-btn" href="/audit">Audit Report</a>
   </nav>
-  <div class="group">
-    <label for="dsSelect">Dataset</label>
-    <select id="dsSelect" onchange="onDatasetChange()"></select>
+  <div class="appbar-right">
+    <span class="stat-pill" id="status">Loading...</span>
+    <button id="saveBtn" onclick="saveCurrent(true)">Save</button>
+    <button class="primary" onclick="nextImg()">Save &amp; Next (Space) &rarr;</button>
   </div>
-  <div class="group">
-    <label for="splitSelect">Split</label>
-    <select id="splitSelect" onchange="onSplitChange()"></select>
-  </div>
-  <div class="group">
-    <label for="filterSelect">Show</label>
-    <select id="filterSelect" onchange="applyFilter()">
-      <option value="all">All</option>
-      <option value="prelabeled">Pre-labeled / To Review</option>
-      <option value="unlabeled">New (Unlabeled)</option>
-      <option value="labeled">Labeled (Reviewed)</option>
-    </select>
-  </div>
-  <div class="group">
-    <label for="frameSelect">Frame</label>
-    <select id="frameSelect" onchange="onFrameJump()"></select>
-  </div>
-  <div class="group">
-    <label for="classSelect">Class</label>
-    <select id="classSelect" onchange="onClassChange()"></select>
-  </div>
-
-  <div class="stat" id="status">Loading...</div>
-
-  <button onclick="prevImg()">&larr; Prev (A)</button>
-  <button id="modeBtn" onclick="toggleDrawMode()">Mode: Edit (E)</button>
-  <button id="wheelOnlyBtn" onclick="toggleWheelOnly()">Only train_wheel (H)</button>
-  <button id="undoBtn" onclick="undoAction()">Undo (Ctrl+Z)</button>
-  <button id="saveBtn" onclick="saveCurrent(true)">Save</button>
-  <button class="primary" onclick="nextImg()">Save &amp; Next (Space/D) &rarr;</button>
-  <button onclick="deleteSelected()">Del Box (Del)</button>
-  <button onclick="clearBoxes()">Clear (C)</button>
-  <button class="danger" onclick="skipImg()">Skip (S)</button>
-  <button id="unskipBtn" onclick="undoSkip()">Undo Skip (U)</button>
-  <button id="zoomBtn" onclick="resetZoom()">1.0x (0)</button>
-  <select id="splitModeSelect" title="Train/Val split mode">
-    <option value="block">Split: block</option>
-    <option value="random">Split: random</option>
-    <option value="group">Split: group</option>
-  </select>
-  <button class="success" id="splitBtn" onclick="buildSplit()">Build Split</button>
 </header>
 <div class="progress-bar" title="Green: Reviewed | Amber: Pre-labeled | Grey: Unlabeled">
   <div class="pb-reviewed" id="pbReviewed" style="width:0%"></div>
   <div class="pb-pre" id="pbPre" style="width:0%"></div>
 </div>
-<main>
-  <canvas id="canvas"></canvas>
-</main>
-<footer>
-  <div><b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Mid-Drag / Alt+Drag:</b> Pan &nbsp;|&nbsp; <b>0:</b> Reset Zoom &nbsp;|&nbsp; <b>Shift+Drag (E):</b> Superpose &nbsp;|&nbsp; <b>Ctrl+Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip &nbsp;|&nbsp; <b>H:</b> Only train_wheel</div>
-  <div id="filename"></div>
-</footer>
+<div class="workspace">
+  <aside class="sidebar">
+    <div class="section">
+      <div class="sec-title">Dataset &amp; Navigation</div>
+      <div class="field">
+        <label for="dsSelect">Dataset</label>
+        <select id="dsSelect" onchange="onDatasetChange()"></select>
+      </div>
+      <div class="btn-row">
+        <div class="field">
+          <label for="splitSelect">Split</label>
+          <select id="splitSelect" onchange="onSplitChange()"></select>
+        </div>
+        <div class="field">
+          <label for="filterSelect">Show</label>
+          <select id="filterSelect" onchange="applyFilter()">
+            <option value="all">All</option>
+            <option value="prelabeled">Pre-labeled / To Review</option>
+            <option value="unlabeled">New (Unlabeled)</option>
+            <option value="labeled">Labeled (Reviewed)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="frameSelect">Frame</label>
+        <select id="frameSelect" onchange="onFrameJump()"></select>
+      </div>
+      <div class="btn-row">
+        <button onclick="prevImg()">&larr; Prev (A)</button>
+        <button onclick="nextImg()">Next (D) &rarr;</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">Annotation Tools</div>
+      <div class="field">
+        <label for="classSelect">Active Class (1–9)</label>
+        <select id="classSelect" onchange="onClassChange()"></select>
+      </div>
+      <button id="modeBtn" class="full" onclick="toggleDrawMode()">Mode: Edit (E)</button>
+      <button id="wheelOnlyBtn" class="full" onclick="toggleWheelOnly()">Only train_wheel (H)</button>
+      <div class="btn-row-3">
+        <button id="undoBtn" onclick="undoAction()" title="Ctrl+Z">Undo</button>
+        <button onclick="deleteSelected()" title="Del">Del Box</button>
+        <button onclick="clearBoxes()" title="C">Clear</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">Frame &amp; Viewport</div>
+      <div class="btn-row">
+        <button class="danger" onclick="skipImg()">Skip (S)</button>
+        <button id="unskipBtn" onclick="undoSkip()">Undo Skip (U)</button>
+      </div>
+      <button id="zoomBtn" class="full" onclick="resetZoom()">Zoom: 1.0x (Reset 0)</button>
+    </div>
+
+    <div class="section" id="splitSection">
+      <div class="sec-title">Build Training Split</div>
+      <select id="splitModeSelect" title="Train/Val split mode">
+        <option value="block">Mode: block (per-video timeline)</option>
+        <option value="random">Mode: random (shuffle)</option>
+        <option value="group">Mode: group (whole videos)</option>
+      </select>
+      <button class="success full" id="splitBtn" onclick="buildSplit()">Build Train/Val Split</button>
+    </div>
+  </aside>
+
+  <div class="stage">
+    <div class="canvas-wrap">
+      <canvas id="canvas"></canvas>
+    </div>
+    <footer>
+      <div><b>Wheel:</b> Zoom &nbsp;|&nbsp; <b>Mid/Alt+Drag:</b> Pan &nbsp;|&nbsp; <b>Shift+Drag (E):</b> Superpose &nbsp;|&nbsp; <b>Handles:</b> Resize &nbsp;|&nbsp; <b>Ctrl+Z:</b> Undo &nbsp;|&nbsp; <b>U:</b> Undo Skip</div>
+      <div id="filename"></div>
+    </footer>
+  </div>
+</div>
 <div id="toast"></div>
 <script>
 const canvas = document.getElementById('canvas');
@@ -633,9 +699,8 @@ function populateSplitsAndClasses() {
   });
   activeClassId = 0;
   classSelect.value = '0';
-  const showRaw = activeSplit === 'raw' ? 'inline-block' : 'none';
-  document.getElementById('splitBtn').style.display = showRaw;
-  document.getElementById('splitModeSelect').style.display = showRaw;
+  const sec = document.getElementById('splitSection');
+  if (sec) sec.style.display = activeSplit === 'raw' ? 'flex' : 'none';
 }
 
 async function onDatasetChange() {
@@ -648,9 +713,8 @@ async function onDatasetChange() {
 async function onSplitChange() {
   if (dirty) await saveCurrent(false);
   activeSplit = document.getElementById('splitSelect').value;
-  const showRaw = activeSplit === 'raw' ? 'inline-block' : 'none';
-  document.getElementById('splitBtn').style.display = showRaw;
-  document.getElementById('splitModeSelect').style.display = showRaw;
+  const sec = document.getElementById('splitSection');
+  if (sec) sec.style.display = activeSplit === 'raw' ? 'flex' : 'none';
   await loadSplitImages(true);
 }
 
@@ -1254,67 +1318,80 @@ _AUDIT_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Axle Counter — FBG Cross-Check Audit Report</title>
+<title>Axle Counter Studio — Audit Report</title>
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; min-height: 100vh; display: flex; flex-direction: column; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: #1e232b; border-bottom: 1px solid #2e3542; }
-  .nav-tabs { display: flex; gap: 4px; margin-right: 10px; }
-  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
-  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
+  :root { --bg:#0f1318; --surface:#171c24; --surface-2:#1f2631; --border:#2c3545; --text:#e6edf3; --muted:#8b98a9; --accent:#38bdf8; --accent-bg:#0284c7; --accent-hover:#0369a1; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+  .appbar { display: flex; align-items: center; gap: 14px; padding: 0 16px; height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 14px; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(56,189,248,0.7); }
+  .toggle-group { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .toggle-btn { text-decoration: none; color: var(--muted); padding: 6px 14px; font-size: 13px; font-weight: 600; border: none; border-right: 1px solid var(--border); background: transparent; cursor: pointer; transition: background 0.15s, color 0.15s; }
+  .toggle-btn:last-child { border-right: none; }
+  .toggle-btn:hover { background: var(--surface-2); color: var(--text); }
+  .toggle-btn.active { background: var(--accent-bg); color: #fff; }
+  .subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 22px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
   .group { display: flex; align-items: center; gap: 6px; }
-  label { font-size: 12px; color: #94a3b8; }
-  input[type=text], input[type=number] { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; }
-  button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-  button:hover { background: #3b475c; }
-  button.primary { background: #0284c7; border-color: #0369a1; }
-  main { padding: 18px 22px; max-width: 1280px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+  label { font-size: 12px; color: var(--muted); }
+  input[type=text], input[type=number] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+  button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 500; }
+  button:hover { background: #283241; }
+  button.primary { background: var(--accent-bg); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
+  button.primary:hover { background: var(--accent-hover); }
+  main { padding: 18px 22px; max-width: 1280px; width: 100%; margin: 0 auto; }
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 18px; }
-  .card { background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; padding: 14px 16px; }
-  .card .lbl { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .card .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700; }
   .card .val { font-size: 26px; font-weight: 700; margin-top: 4px; color: #f8fafc; }
-  .card .sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .card .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
   .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
-  .health-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 9px 14px; background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+  .health-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 14px; font-size: 13px; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 11px; }
   .p-ok { background: #14532d; color: #86efac; }
   .p-warn { background: #78350f; color: #fde68a; }
   .p-err { background: #7f1d1d; color: #fca5a5; }
   .p-muted { background: #334155; color: #cbd5e1; }
-  .error-box { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; display: none; }
-  table { width: 100%; border-collapse: collapse; background: #1e232b; border-radius: 8px; overflow: hidden; border: 1px solid #2e3542; }
-  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #2e3542; font-size: 13px; }
-  th { background: #262e3d; color: #cbd5e1; font-weight: 600; }
-  tr:hover td { background: #232a36; }
+  .error-box { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { background: var(--surface-2); color: #cbd5e1; font-weight: 600; }
+  tr:hover td { background: #1d2430; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 11px; }
   .b-MATCH { background: #14532d; color: #86efac; }
   .b-MISMATCH { background: #7f1d1d; color: #fca5a5; }
   .b-CAMERA_ONLY, .b-FBG_ONLY { background: #78350f; color: #fde68a; }
-  #playerWrap { margin-top: 18px; background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; padding: 14px; display: none; }
-  #playerWrap h3 { margin: 0 0 10px 0; font-size: 14px; color: #7dd3fc; display: flex; justify-content: space-between; align-items: center; }
+  #playerWrap { margin-top: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: none; }
+  #playerWrap h3 { margin: 0 0 10px 0; font-size: 14px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
   video { width: 100%; max-height: 520px; background: #000; border-radius: 6px; }
 </style>
 </head>
 <body>
-<header>
-  <nav class="nav-tabs">
-    <a class="nav-tab" href="/">Labeler</a>
-    <a class="nav-tab" href="/roi">ROI Picker</a>
-    <a class="nav-tab active" href="/audit">Audit Report</a>
+<header class="appbar">
+  <div class="brand"><span class="brand-dot"></span>Axle Counter Studio</div>
+  <nav class="toggle-group" aria-label="Studio Views">
+    <a class="toggle-btn" href="/">Labeler</a>
+    <a class="toggle-btn" href="/roi">ROI Picker</a>
+    <a class="toggle-btn active" href="/audit">Audit Report</a>
   </nav>
+  <div style="margin-left:auto">
+    <button class="primary" onclick="loadAudit()">Run Cross-Check</button>
+  </div>
+</header>
+<div class="subbar">
   <div class="group">
     <label for="camCsv">Camera CSV</label>
-    <input id="camCsv" type="text" value="output/camera_passages.csv" size="26" />
+    <input id="camCsv" type="text" value="output/camera_passages.csv" size="28" />
   </div>
   <div class="group">
     <label for="fbgCsv">FBG CSV</label>
-    <input id="fbgCsv" type="text" value="output/synth/fbg_passages.csv" size="26" />
+    <input id="fbgCsv" type="text" value="output/synth/fbg_passages.csv" size="28" />
   </div>
   <div class="group">
-    <label for="tolInput">Tol (s)</label>
-    <input id="tolInput" type="number" value="15" min="1" max="300" style="width:64px" />
+    <label for="tolInput">Tolerance (s)</label>
+    <input id="tolInput" type="number" value="15" min="1" max="300" style="width:68px" />
   </div>
-  <button class="primary" onclick="loadAudit()">Run Cross-Check</button>
-</header>
+</div>
 <main>
   <div id="healthBar" class="health-bar">
     <span><b>Field Daemon:</b> <span id="hbStatus" class="pill p-muted">checking...</span></span>
@@ -1331,9 +1408,9 @@ _AUDIT_HTML = """<!doctype html>
     <div class="card"><div class="lbl">Max |Clock Drift|</div><div class="val" id="kpiDrift">-</div><div class="sub">Seconds between logs</div></div>
   </div>
   <div class="toolbar">
-    <div class="group">
-      <button id="filterAllBtn" class="primary" onclick="setFilter('all')">All Events</button>
-      <button id="filterErrBtn" onclick="setFilter('issues')">Mismatches &amp; Unmatched Only</button>
+    <div class="toggle-group">
+      <button id="filterAllBtn" class="toggle-btn active" onclick="setFilter('all')">All Events</button>
+      <button id="filterErrBtn" class="toggle-btn" onclick="setFilter('issues')">Mismatches &amp; Unmatched Only</button>
     </div>
     <div id="rowCount" style="font-size:12px;color:#94a3b8"></div>
   </div>
@@ -1362,8 +1439,8 @@ let activeFilter = 'all';
 
 function setFilter(f) {
   activeFilter = f;
-  document.getElementById('filterAllBtn').classList.toggle('primary', f === 'all');
-  document.getElementById('filterErrBtn').classList.toggle('primary', f === 'issues');
+  document.getElementById('filterAllBtn').classList.toggle('active', f === 'all');
+  document.getElementById('filterErrBtn').classList.toggle('active', f === 'issues');
   renderRows();
 }
 
@@ -1972,43 +2049,55 @@ _ROI_PICKER_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Axle Counter ROI Picker</title>
+<title>Axle Counter Studio — ROI Picker</title>
 <style>
-  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; display: flex; flex-direction: column; height: 100vh; user-select: none; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: #1e232b; border-bottom: 1px solid #2e3542; }
-  .nav-tabs { display: flex; gap: 4px; margin-right: 6px; }
-  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
-  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
-  select { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 260px; }
-  .stat { font-weight: 600; color: #7dd3fc; font-size: 13px; }
-  button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-  button:hover { background: #3b475c; }
-  button.primary { background: #0284c7; border-color: #0369a1; }
-  button.success { background: #16a34a; border-color: #15803d; }
+  :root { --bg:#0f1318; --surface:#171c24; --surface-2:#1f2631; --border:#2c3545; --text:#e6edf3; --muted:#8b98a9; --accent:#38bdf8; --accent-bg:#0284c7; --accent-hover:#0369a1; --success:#16a34a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh; user-select: none; }
+  .appbar { display: flex; align-items: center; gap: 14px; padding: 0 16px; height: 52px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .brand { font-weight: 700; font-size: 14px; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(56,189,248,0.7); }
+  .toggle-group { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .toggle-btn { text-decoration: none; color: var(--muted); padding: 6px 14px; font-size: 13px; font-weight: 600; border: none; border-right: 1px solid var(--border); background: transparent; cursor: pointer; transition: background 0.15s, color 0.15s; }
+  .toggle-btn:last-child { border-right: none; }
+  .toggle-btn:hover { background: var(--surface-2); color: var(--text); }
+  .toggle-btn.active { background: var(--accent-bg); color: #fff; }
+  .subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 9px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 13px; max-width: 280px; }
+  .stat { font-weight: 600; color: var(--accent); font-size: 12.5px; }
+  button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 500; }
+  button:hover { background: #283241; }
+  button.primary { background: var(--accent-bg); border-color: var(--accent-hover); color: #fff; font-weight: 600; }
+  button.success { background: var(--success); border-color: #15803d; color: #fff; font-weight: 600; }
   button.success:hover { background: #15803d; }
-  input[type=range] { width: 220px; accent-color: #38bdf8; }
+  input[type=range] { width: 220px; accent-color: var(--accent); }
   main { flex: 1; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 12px; }
-  canvas { max-width: 100%; max-height: 100%; border: 2px solid #334155; border-radius: 4px; cursor: crosshair; background: #000; }
-  footer { padding: 8px 16px; background: #1e232b; border-top: 1px solid #2e3542; font-size: 12px; color: #94a3b8; display: flex; justify-content: space-between; gap: 12px; }
+  canvas { max-width: 100%; max-height: 100%; border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; background: #090b0f; }
+  footer { padding: 8px 16px; background: var(--surface); border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; }
   code { color: #fde047; }
-  #toast { position: fixed; bottom: 44px; right: 20px; background: #16a34a; color: #fff; padding: 10px 16px; border-radius: 6px; display: none; font-weight: 600; box-shadow: 0 4px 14px rgba(0,0,0,0.45); }
+  #toast { position: fixed; bottom: 44px; right: 20px; background: var(--success); color: #fff; padding: 10px 16px; border-radius: 8px; display: none; font-weight: 600; box-shadow: 0 6px 20px rgba(0,0,0,0.45); }
 </style>
 </head>
 <body>
-<header>
-  <nav id="studioNav" class="nav-tabs" style="display:none">
-    <a class="nav-tab" href="/">Labeler</a>
-    <a class="nav-tab active" href="/roi">ROI Picker</a>
-    <a class="nav-tab" href="/audit">Audit Report</a>
+<header class="appbar">
+  <div class="brand"><span class="brand-dot"></span>Axle Counter Studio</div>
+  <nav id="studioNav" class="toggle-group" style="display:none" aria-label="Studio Views">
+    <a class="toggle-btn" href="/">Labeler</a>
+    <a class="toggle-btn active" href="/roi">ROI Picker</a>
+    <a class="toggle-btn" href="/audit">Audit Report</a>
   </nav>
+  <div style="margin-left:auto;display:flex;align-items:center;gap:8px">
+    <button id="lineModeBtn" onclick="toggleLineMode()">Mode: Draw ROI</button>
+    <button class="success" onclick="saveRoi()">Save to config.yaml</button>
+  </div>
+</header>
+<div class="subbar">
   <select id="clipSelect" style="display:none" onchange="onClipChange()"></select>
   <button onclick="stepFrame(-15)">&larr; -15 (P)</button>
   <input id="frameSlider" type="range" min="0" max="0" value="0" oninput="onSlider()" />
   <button onclick="stepFrame(15)">+15 (N) &rarr;</button>
   <span class="stat" id="frameStat">Frame 0 / 0</span>
-  <button id="lineModeBtn" onclick="toggleLineMode()">Mode: Draw ROI</button>
-  <button class="success" onclick="saveRoi()">Save to config.yaml</button>
-</header>
+</div>
 <main>
   <canvas id="canvas"></canvas>
 </main>
