@@ -299,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--max-frames", type=int, default=None)
     p_ext.add_argument("--per-video-max", type=int, default=None, help="Max frames per video (balanced across clips)")
 
-    p_lbl = sub.add_parser("label", help="Launch browser-based multi-dataset YOLO box labeler")
+    p_lbl = sub.add_parser("studio", help="Launch 3-tab browser Studio (Labeler | ROI Picker | Audit Report)")
     p_lbl.add_argument(
         "dataset_dir",
         nargs="?",
@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_train(args)
     elif args.command == "extract-frames":
         _cmd_extract_frames(args)
-    elif args.command == "label":
+    elif args.command == "studio":
         _cmd_label(args)
     elif args.command == "roi-picker":
         _cmd_roi_picker(args)

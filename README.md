@@ -59,9 +59,9 @@ uv run axle-counter compare output/camera_passages.csv output/synth/fbg_passages
 # Benchmark model/tracker accuracy against hand-counted real clips (ground_truth_clips.yaml)
 uv run axle-counter eval --weights models/eu_wheel_v2.pt --tracker bytetrack.yaml
 
-# Extract frames, label in browser, and train a custom YOLO11n wheel detector
+# Extract frames, open 3-tab Studio (Labeler | ROI Picker | Audit), and train YOLO11n
 uv run axle-counter extract-frames output/clips --out-dir datasets/eu_trains --per-video-max 20
-uv run axle-counter label datasets/eu_trains
+uv run axle-counter studio datasets/eu_trains
 uv run axle-counter train datasets/eu_trains/data.yaml --epochs 35 --batch 16 --workers 2 --device 0 --out-weights models/eu_wheel_v2.pt
 ```
 
@@ -92,9 +92,9 @@ $env:HF_HUB_DISABLE_XET = '1'
 uv run --no-project --with huggingface_hub python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='serckdavid/axle-counter-eu-trains', repo_type='dataset', local_dir='datasets/eu_trains')"
 ```
 
-### 3. Label in the browser
+### 3. Open the Studio in your browser
 ```powershell
-uv run axle-counter label datasets\eu_trains
+uv run axle-counter studio datasets\eu_trains
 ```
 * **Drag empty:** draw box | **Shift+Drag (or `E`):** superpose box | **Drag handles:** resize | **Drag inside:** move
 * **`Ctrl+Z` / `Z`:** undo | **`U`:** undo skip | **`H`:** only `train_wheel` | **`Space` / `D`:** save & next

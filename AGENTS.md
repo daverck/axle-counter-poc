@@ -15,8 +15,8 @@ This repository (`axle-counter-poc`) is a **6-week Alstom internship POC** (Jan 
    - `YoloWheelDetector`: Ultralytics YOLO (`.pt`, `.onnx`, or Raspberry Pi 5 `.ncnn`) using **ByteTrack** (`model.track(..., tracker="bytetrack.yaml", persist=True)`, `lap>=0.5.12`) + `LineCrossingTracker` (persistent track IDs with one-shot `counted = True` virtual line crossing, direction `L->R` / `R->L`, and automatic tracker reset between clips). Configurable via `--tracker bytetrack.yaml|botsort.yaml|none`.
    - Outputs `output/camera_passages.csv` and annotated audit videos (`output/debug/debug_*.mp4` with `#ID` overlays).
 3. **FBG Cross-Check Comparator (`src/axle_counter/compare.py`):** Matches `camera_passages.csv` vs. Alstom's `fbg_passages.csv` within `tolerance_seconds` and links any `MISMATCH` directly to its audit video.
-4. **Browser YOLO Labeler & ROI Picker (`src/axle_counter/labeler.py`):**
-   - **Both** `axle-counter label` (`http://127.0.0.1:8765/`) and `axle-counter roi-picker` (`http://127.0.0.1:8766/`) are zero-dependency local HTTP + HTML5 `<canvas>` browser UIs.
+4. **3-Tab Browser Studio (`src/axle_counter/labeler.py`):**
+   - `uv run axle-counter studio` (`http://127.0.0.1:8765/`) serves **Labeler** (`/`), **ROI Picker** (`/roi`), and **Audit Report + Live Field Health Bar** (`/audit`) in one zero-dependency local HTTP + HTML5 `<canvas>` app (`axle-counter roi-picker <clip>` also remains available standalone on port `8766`).
    - **Note:** OpenCV `cv2.imshow` HighGUI did not open visibly on the user's Windows setup; keep all interactive tools browser-based.
    - Labeler supports multi-dataset & split browsing, 8-handle drag-to-resize, drag-to-move, box superposition (`Shift+Drag` or `E`), `Undo` (`Ctrl+Z`), `Undo Skip` (`U`), `Only train_wheel` filter (`H`), and `Pre-labeled / To Review` tracking via `prelabeled.json`.
 5. **Synthetic Generator (`src/axle_counter/synth.py`):** Generates synthetic side-view train clips + ground truth + mock FBG CSV for automated testing (`uv run axle-counter demo`).

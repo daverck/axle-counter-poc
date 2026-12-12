@@ -1944,8 +1944,8 @@ def run_interactive_labeler(
         dataset_dir, val_ratio=val_ratio, class_name=class_name, port=port, split_mode=split_mode
     )
     url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"YOLO Labeler running at {url} (initial dataset: {initial_ds})", flush=True)
-    print("Opening in your browser... Press Ctrl+C in this terminal when finished.", flush=True)
+    print(f"Axle Counter Studio running at {url} (initial dataset: {initial_ds})", flush=True)
+    print("Tabs: / (Labeler) | /roi (ROI Picker) | /audit (Audit Report). Press Ctrl+C to stop.", flush=True)
     webbrowser.open(url)
     try:
         server.serve_forever()
