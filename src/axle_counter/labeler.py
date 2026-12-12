@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 import yaml
 
+from axle_counter.compare import compare_csvs
+
 PixelBox = tuple[int, int, int, int]  # (x1, y1, x2, y2)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
 
@@ -355,6 +357,9 @@ _LABELER_HTML = """<!doctype html>
   label { font-size: 12px; color: #94a3b8; }
   select { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; max-width: 240px; }
   .stat { font-weight: 600; color: #7dd3fc; font-size: 13px; margin-left: auto; margin-right: 6px; }
+  .nav-tabs { display: flex; gap: 4px; margin-right: 8px; }
+  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
+  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
   button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
   button:hover { background: #3b475c; }
   button.primary { background: #0284c7; border-color: #0369a1; }
@@ -374,6 +379,10 @@ _LABELER_HTML = """<!doctype html>
 </head>
 <body>
 <header>
+  <nav class="nav-tabs">
+    <a class="nav-tab active" href="/">Labeler</a>
+    <a class="nav-tab" href="/audit">Audit Report</a>
+  </nav>
   <div class="group">
     <label for="dsSelect">Dataset</label>
     <select id="dsSelect" onchange="onDatasetChange()"></select>
@@ -1240,6 +1249,191 @@ init();
 """
 
 
+_AUDIT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Axle Counter — FBG Cross-Check Audit Report</title>
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #14171c; color: #e8edf2; min-height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 16px; background: #1e232b; border-bottom: 1px solid #2e3542; }
+  .nav-tabs { display: flex; gap: 4px; margin-right: 10px; }
+  .nav-tab { text-decoration: none; color: #cbd5e1; background: #262e3d; border: 1px solid #475569; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 600; }
+  .nav-tab.active { background: #0284c7; border-color: #0369a1; color: #fff; }
+  .group { display: flex; align-items: center; gap: 6px; }
+  label { font-size: 12px; color: #94a3b8; }
+  input[type=text], input[type=number] { background: #262e3d; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+  button { background: #2d3646; color: #f1f5f9; border: 1px solid #475569; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #3b475c; }
+  button.primary { background: #0284c7; border-color: #0369a1; }
+  main { padding: 18px 22px; max-width: 1280px; width: 100%; margin: 0 auto; box-sizing: border-box; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .card { background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; padding: 14px 16px; }
+  .card .lbl { font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+  .card .val { font-size: 26px; font-weight: 700; margin-top: 4px; color: #f8fafc; }
+  .card .sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
+  .error-box { background: #450a0a; border: 1px solid #991b1b; color: #fecaca; padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; display: none; }
+  table { width: 100%; border-collapse: collapse; background: #1e232b; border-radius: 8px; overflow: hidden; border: 1px solid #2e3542; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #2e3542; font-size: 13px; }
+  th { background: #262e3d; color: #cbd5e1; font-weight: 600; }
+  tr:hover td { background: #232a36; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; font-size: 11px; }
+  .b-MATCH { background: #14532d; color: #86efac; }
+  .b-MISMATCH { background: #7f1d1d; color: #fca5a5; }
+  .b-CAMERA_ONLY, .b-FBG_ONLY { background: #78350f; color: #fde68a; }
+  #playerWrap { margin-top: 18px; background: #1e232b; border: 1px solid #2e3542; border-radius: 8px; padding: 14px; display: none; }
+  #playerWrap h3 { margin: 0 0 10px 0; font-size: 14px; color: #7dd3fc; display: flex; justify-content: space-between; align-items: center; }
+  video { width: 100%; max-height: 520px; background: #000; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="nav-tabs">
+    <a class="nav-tab" href="/">Labeler</a>
+    <a class="nav-tab active" href="/audit">Audit Report</a>
+  </nav>
+  <div class="group">
+    <label for="camCsv">Camera CSV</label>
+    <input id="camCsv" type="text" value="output/camera_passages.csv" size="26" />
+  </div>
+  <div class="group">
+    <label for="fbgCsv">FBG CSV</label>
+    <input id="fbgCsv" type="text" value="output/synth/fbg_passages.csv" size="26" />
+  </div>
+  <div class="group">
+    <label for="tolInput">Tol (s)</label>
+    <input id="tolInput" type="number" value="15" min="1" max="300" style="width:64px" />
+  </div>
+  <button class="primary" onclick="loadAudit()">Run Cross-Check</button>
+</header>
+<main>
+  <div id="errBox" class="error-box"></div>
+  <div class="kpis">
+    <div class="card"><div class="lbl">Match Rate</div><div class="val" id="kpiRate">-</div><div class="sub" id="kpiMatches">-</div></div>
+    <div class="card"><div class="lbl">Discrepancies</div><div class="val" id="kpiMismatch">-</div><div class="sub" id="kpiUnmatched">-</div></div>
+    <div class="card"><div class="lbl">Total Axles (Cam / FBG)</div><div class="val" id="kpiAxles">-</div><div class="sub">Matched passages</div></div>
+    <div class="card"><div class="lbl">Max |Clock Drift|</div><div class="val" id="kpiDrift">-</div><div class="sub">Seconds between logs</div></div>
+  </div>
+  <div class="toolbar">
+    <div class="group">
+      <button id="filterAllBtn" class="primary" onclick="setFilter('all')">All Events</button>
+      <button id="filterErrBtn" onclick="setFilter('issues')">Mismatches &amp; Unmatched Only</button>
+    </div>
+    <div id="rowCount" style="font-size:12px;color:#94a3b8"></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Status</th>
+        <th>Timestamp (UTC)</th>
+        <th>Camera Axles</th>
+        <th>FBG Axles</th>
+        <th>dt (s)</th>
+        <th>Audit Video</th>
+      </tr>
+    </thead>
+    <tbody id="auditBody"></tbody>
+  </table>
+
+  <div id="playerWrap">
+    <h3><span id="playerTitle">Audit Video</span> <button onclick="closePlayer()">Close</button></h3>
+    <video id="auditVideo" controls preload="metadata"></video>
+  </div>
+</main>
+<script>
+let allRows = [];
+let activeFilter = 'all';
+
+function setFilter(f) {
+  activeFilter = f;
+  document.getElementById('filterAllBtn').classList.toggle('primary', f === 'all');
+  document.getElementById('filterErrBtn').classList.toggle('primary', f === 'issues');
+  renderRows();
+}
+
+function playVideo(path, label) {
+  const wrap = document.getElementById('playerWrap');
+  const vid = document.getElementById('auditVideo');
+  document.getElementById('playerTitle').textContent = label + ' — ' + path;
+  vid.src = '/video?path=' + encodeURIComponent(path) + '&t=' + Date.now();
+  wrap.style.display = 'block';
+  wrap.scrollIntoView({behavior: 'smooth'});
+  vid.play().catch(() => {});
+}
+
+function closePlayer() {
+  const vid = document.getElementById('auditVideo');
+  vid.pause();
+  vid.removeAttribute('src');
+  document.getElementById('playerWrap').style.display = 'none';
+}
+
+function renderRows() {
+  const rows = activeFilter === 'issues' ? allRows.filter(r => r.status !== 'MATCH') : allRows;
+  document.getElementById('rowCount').textContent = `Showing ${rows.length} of ${allRows.length} event(s)`;
+  const tbody = document.getElementById('auditBody');
+  tbody.innerHTML = '';
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8">No events to display.</td></tr>';
+    return;
+  }
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    const clip = r.debug_video_path || r.clip_path || '';
+    const btnHtml = clip
+      ? `<button onclick='playVideo(${JSON.stringify(clip)}, ${JSON.stringify(r.status + " " + r.timestamp_utc)})'>Play Clip</button> <span style="color:#94a3b8;font-size:11px">${clip}</span>`
+      : '<span style="color:#64748b">-</span>';
+    tr.innerHTML = `
+      <td><span class="badge b-${r.status}">${r.status}</span></td>
+      <td>${r.timestamp_utc}</td>
+      <td>${r.camera_axles !== null ? r.camera_axles : '-'}</td>
+      <td>${r.fbg_axles !== null ? r.fbg_axles : '-'}</td>
+      <td>${r.time_diff_seconds !== null ? (r.time_diff_seconds >= 0 ? '+' : '') + r.time_diff_seconds.toFixed(2) : '-'}</td>
+      <td>${btnHtml}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+async function loadAudit() {
+  const cam = document.getElementById('camCsv').value.trim();
+  const fbg = document.getElementById('fbgCsv').value.trim();
+  const tol = document.getElementById('tolInput').value || '15';
+  const errBox = document.getElementById('errBox');
+  errBox.style.display = 'none';
+  try {
+    const res = await fetch(`/api/audit?camera_csv=${encodeURIComponent(cam)}&fbg_csv=${encodeURIComponent(fbg)}&tolerance=${encodeURIComponent(tol)}`);
+    const data = await res.json();
+    if (!data.ok) {
+      errBox.textContent = data.error || 'Unable to run cross-check.';
+      errBox.style.display = 'block';
+      allRows = [];
+      renderRows();
+      return;
+    }
+    const s = data.summary;
+    document.getElementById('kpiRate').textContent = s.matched_total ? `${s.match_rate_percent.toFixed(1)}%` : '-';
+    document.getElementById('kpiMatches').textContent = `${s.matches} exact of ${s.matched_total} paired`;
+    document.getElementById('kpiMismatch').textContent = String(s.mismatches);
+    document.getElementById('kpiUnmatched').textContent = `Cam-only: ${s.camera_only} | FBG-only: ${s.fbg_only}`;
+    document.getElementById('kpiAxles').textContent = `${s.total_camera_axles} / ${s.total_fbg_axles}`;
+    document.getElementById('kpiDrift').textContent = s.max_abs_dt !== null ? `${s.max_abs_dt.toFixed(2)} s` : '-';
+    allRows = data.rows || [];
+    renderRows();
+  } catch (e) {
+    errBox.textContent = String(e);
+    errBox.style.display = 'block';
+  }
+}
+
+loadAudit();
+</script>
+</body>
+</html>
+"""
+
+
 def create_labeler_server(
     target_path: str | Path,
     val_ratio: float = 0.15,
@@ -1295,6 +1489,97 @@ def create_labeler_server(
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+
+            if parsed.path == "/audit":
+                body = _AUDIT_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            if parsed.path == "/api/audit":
+                cam_csv = Path(qs.get("camera_csv", ["output/camera_passages.csv"])[0])
+                fbg_csv = Path(qs.get("fbg_csv", ["output/synth/fbg_passages.csv"])[0])
+                tol = float(qs.get("tolerance", ["15.0"])[0])
+                if not cam_csv.exists():
+                    self._send_json({"ok": False, "error": f"Camera CSV not found: {cam_csv}"}, status=404)
+                    return
+                if not fbg_csv.exists():
+                    self._send_json({"ok": False, "error": f"FBG CSV not found: {fbg_csv}"}, status=404)
+                    return
+                rows = compare_csvs(cam_csv, fbg_csv, tolerance_seconds=tol)
+                matches = sum(1 for r in rows if r.status == "MATCH")
+                mismatches = sum(1 for r in rows if r.status == "MISMATCH")
+                cam_only = sum(1 for r in rows if r.status == "CAMERA_ONLY")
+                fbg_only = sum(1 for r in rows if r.status == "FBG_ONLY")
+                matched_total = matches + mismatches
+                dts = [abs(r.time_diff_seconds) for r in rows if r.time_diff_seconds is not None]
+                self._send_json(
+                    {
+                        "ok": True,
+                        "summary": {
+                            "total": len(rows),
+                            "matches": matches,
+                            "mismatches": mismatches,
+                            "camera_only": cam_only,
+                            "fbg_only": fbg_only,
+                            "matched_total": matched_total,
+                            "match_rate_percent": (100.0 * matches / matched_total) if matched_total else 0.0,
+                            "total_camera_axles": sum(r.camera_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
+                            "total_fbg_axles": sum(r.fbg_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
+                            "max_abs_dt": max(dts) if dts else None,
+                        },
+                        "rows": [
+                            {
+                                "status": r.status,
+                                "timestamp_utc": r.timestamp_utc,
+                                "camera_axles": r.camera_axles,
+                                "fbg_axles": r.fbg_axles,
+                                "time_diff_seconds": r.time_diff_seconds,
+                                "clip_path": r.clip_path,
+                                "debug_video_path": r.debug_video_path,
+                            }
+                            for r in rows
+                        ],
+                    }
+                )
+                return
+
+            if parsed.path == "/video":
+                raw_vpath = qs.get("path", [""])[0]
+                vpath = Path(raw_vpath).resolve()
+                if not vpath.exists() or vpath.suffix.lower() not in (".mp4", ".webm", ".avi"):
+                    self.send_error(404)
+                    return
+                file_size = vpath.stat().st_size
+                range_hdr = self.headers.get("Range")
+                if range_hdr and range_hdr.startswith("bytes="):
+                    start_s, _, end_s = range_hdr[6:].partition("-")
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else file_size - 1
+                    end = min(end, file_size - 1)
+                    length = max(0, end - start + 1)
+                    with vpath.open("rb") as fh:
+                        fh.seek(start)
+                        chunk = fh.read(length)
+                    self.send_response(206)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                else:
+                    data = vpath.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
                 return
 
             if parsed.path == "/api/datasets":

@@ -253,6 +253,35 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         assert len(saved_lines) == 1
         updated_box = yolo_line_to_labeled_box(saved_lines[0], 640, 360)
         assert updated_box == LabeledBox(90, 110, 250, 280, class_id=1)
+
+        # Verify /audit page and /api/audit cross-check endpoint
+        cam_csv = tmp_path / "cam.csv"
+        fbg_csv = tmp_path / "fbg.csv"
+        write_passages_csv(
+            [
+                PassageEvent("p1", "2026-02-22T09:00:00+00:00", 8, "L->R", "c1.mp4", "d1.mp4"),
+                PassageEvent("p2", "2026-02-22T09:05:00+00:00", 6, "L->R", "c2.mp4", "d2.mp4"),
+            ],
+            cam_csv,
+        )
+        fbg_csv.write_text(
+            "passage_id,timestamp_utc,axle_count,direction\n"
+            "f1,2026-02-22T09:00:02+00:00,8,L->R\n"
+            "f2,2026-02-22T09:05:01+00:00,5,L->R\n",
+            encoding="utf-8",
+        )
+        from urllib.parse import quote
+
+        with opener.open(f"{base}/audit") as r:
+            assert b"Audit Report" in r.read()
+        with opener.open(
+            f"{base}/api/audit?camera_csv={quote(str(cam_csv))}&fbg_csv={quote(str(fbg_csv))}&tolerance=15"
+        ) as r:
+            audit_data = json.loads(r.read().decode("utf-8"))
+        assert audit_data["ok"] is True
+        assert audit_data["summary"]["matches"] == 1
+        assert audit_data["summary"]["mismatches"] == 1
+        assert audit_data["summary"]["match_rate_percent"] == 50.0
     finally:
         server.shutdown()
         server.server_close()
