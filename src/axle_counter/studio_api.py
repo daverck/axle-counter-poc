@@ -25,6 +25,7 @@ from axle_counter.schemas import (
     SaveRoiRequest,
     SkipRequest,
     SplitRequest,
+    TrainRequest,
 )
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -554,6 +555,117 @@ def create_studio_app(
         return JSONResponse({"ok": True, "name": name})
 
     split_jobs: dict[str, dict[str, Any]] = {}
+    train_jobs: dict[str, dict[str, Any]] = {}
+    latest_train_job_id: str = ""
+
+    @app.post("/api/train/start", tags=["Labeler"])
+    def start_train_job(payload: TrainRequest) -> Response:
+        """Start an async YOLO fine-tuning job and return a job_id for live epoch progress polling."""
+        nonlocal latest_train_job_id
+        ds_name = payload.dataset or initial_dataset
+        if ds_name not in datasets:
+            return JSONResponse({"ok": False, "error": "Unknown dataset"}, status_code=400)
+        if latest_train_job_id and train_jobs.get(latest_train_job_id, {}).get("status") == "running":
+            return JSONResponse(
+                {"ok": False, "error": "A training job is already running", "job_id": latest_train_job_id},
+                status_code=409,
+            )
+        ds_root = datasets[ds_name].root
+        data_yaml = ds_root / "data.yaml"
+        if not data_yaml.exists():
+            return JSONResponse(
+                {"ok": False, "error": "data.yaml not found — click 'Build Train/Val Split' first"},
+                status_code=400,
+            )
+
+        job_id = uuid.uuid4().hex[:12]
+        job: dict[str, Any] = {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "epoch": 0,
+            "total_epochs": payload.epochs,
+            "percent": 0.0,
+            "stage": "Loading YOLO model & dataset...",
+            "out_weights": payload.out_weights,
+            "metrics": {},
+        }
+        train_jobs[job_id] = job
+        latest_train_job_id = job_id
+
+        def _run_train() -> None:
+            try:
+                import torch
+                from ultralytics import YOLO
+
+                chosen_device = payload.device
+                if chosen_device == "auto":
+                    chosen_device = "0" if torch.cuda.is_available() else "cpu"
+
+                model = YOLO(payload.base_model)
+
+                def _on_epoch_end(trainer: Any) -> None:
+                    ep = int(getattr(trainer, "epoch", 0)) + 1
+                    tot = max(1, int(getattr(trainer, "epochs", payload.epochs)))
+                    metrics_raw = getattr(trainer, "metrics", None) or {}
+                    map50 = metrics_raw.get("metrics/mAP50(B)")
+                    recall = metrics_raw.get("metrics/recall(B)")
+                    precision = metrics_raw.get("metrics/precision(B)")
+                    job["epoch"] = ep
+                    job["total_epochs"] = tot
+                    job["percent"] = round(min(99.0, 100.0 * ep / tot), 1)
+                    parts = [f"Epoch {ep}/{tot}"]
+                    if isinstance(map50, (int, float)):
+                        parts.append(f"mAP50: {map50:.3f}")
+                        job["metrics"]["mAP50"] = round(float(map50), 4)
+                    if isinstance(recall, (int, float)):
+                        parts.append(f"recall: {recall:.3f}")
+                        job["metrics"]["recall"] = round(float(recall), 4)
+                    if isinstance(precision, (int, float)):
+                        job["metrics"]["precision"] = round(float(precision), 4)
+                    job["stage"] = " — ".join(parts)
+
+                model.add_callback("on_fit_epoch_end", _on_epoch_end)
+                job["stage"] = f"Training on device={chosen_device} (epoch 1/{payload.epochs})..."
+                results = model.train(
+                    data=str(data_yaml.resolve()),
+                    epochs=payload.epochs,
+                    imgsz=payload.imgsz,
+                    batch=payload.batch,
+                    device=chosen_device,
+                    workers=0,
+                    project="runs/train",
+                    name=Path(payload.out_weights).stem,
+                    exist_ok=True,
+                )
+                save_dir = Path(getattr(results, "save_dir", f"runs/train/{Path(payload.out_weights).stem}"))
+                best_pt = save_dir / "weights" / "best.pt"
+                out_p = Path(payload.out_weights)
+                if best_pt.exists():
+                    out_p.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(best_pt, out_p)
+                job.update(
+                    {
+                        "status": "done",
+                        "epoch": payload.epochs,
+                        "percent": 100.0,
+                        "stage": f"Saved -> {out_p}",
+                        "out_weights": str(out_p),
+                    }
+                )
+            except Exception as exc:
+                job.update({"ok": False, "status": "error", "error": str(exc), "stage": "Training failed"})
+
+        threading.Thread(target=_run_train, name=f"axle-train-{job_id}", daemon=True).start()
+        return JSONResponse({"ok": True, "job_id": job_id})
+
+    @app.get("/api/train/status", tags=["Labeler"])
+    def get_train_status(job_id: str = Query(default="")) -> Response:
+        """Poll live epoch progress for a YOLO training job (defaults to latest job)."""
+        target_id = job_id or latest_train_job_id
+        if not target_id or target_id not in train_jobs:
+            return JSONResponse({"ok": True, "status": "idle", "percent": 0.0, "stage": ""})
+        return JSONResponse(train_jobs[target_id])
 
     @app.post("/api/split/start", tags=["Labeler"])
     def start_split_job(payload: SplitRequest) -> Response:

@@ -1201,6 +1201,46 @@ def test_studio_ground_truth_save_and_read_roundtrip(tmp_path: Path, monkeypatch
         thread.join(timeout=3)
 
 
+def test_studio_train_status_idle_and_missing_yaml_guard(tmp_path: Path) -> None:
+    import json
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    import cv2
+
+    ds = tmp_path / "eu_ds"
+    (ds / "raw_images").mkdir(parents=True)
+    (ds / "raw_labels").mkdir(parents=True)
+    cv2.imwrite(str(ds / "raw_images" / "f1.jpg"), np.zeros((120, 160, 3), dtype=np.uint8))
+
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(ds, port=0)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with opener.open(f"{base}/api/train/status") as r:
+            st = json.loads(r.read().decode("utf-8"))
+        assert st["status"] == "idle"
+
+        # Starting train before data.yaml is built should return HTTP 400 with a clear message
+        req = Request(
+            f"{base}/api/train/start",
+            data=json.dumps({"dataset": "eu_ds", "epochs": 5}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(HTTPError) as exc_info:
+            opener.open(req)
+        assert exc_info.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 
 
 

@@ -190,6 +190,16 @@ class SplitRequest(BaseModel):
     split_mode: Literal["random", "block", "group"] | None = None
 
 
+class TrainRequest(BaseModel):
+    dataset: str = Field(min_length=1)
+    epochs: int = Field(default=35, ge=1, le=300)
+    batch: int = Field(default=16, ge=1, le=128)
+    imgsz: int = Field(default=640, ge=128, le=1280)
+    base_model: str = Field(default="yolo11n.pt", min_length=1)
+    out_weights: str = Field(default="models/eu_wheel_v3.pt", min_length=1)
+    device: str = Field(default="auto")
+
+
 class SaveRoiRequest(BaseModel):
     x_min: float = Field(ge=0.0, le=1.0)
     x_max: float = Field(ge=0.0, le=1.0)

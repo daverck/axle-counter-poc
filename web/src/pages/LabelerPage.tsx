@@ -31,6 +31,9 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
   const [zoomLabel, setZoomLabel] = useState('1.0x');
   const [splitMode, setSplitMode] = useState<SplitMode>('block');
   const [splitProgress, setSplitProgress] = useState<{ percent: number; stage: string } | null>(null);
+  const [trainEpochs, setTrainEpochs] = useState('35');
+  const [trainOutWeights, setTrainOutWeights] = useState('models/eu_wheel_v3.pt');
+  const [trainProgress, setTrainProgress] = useState<{ percent: number; stage: string; status: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Loading Studio...');
@@ -634,6 +637,69 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
     }
   }, [onToast, saveCurrent, splitMode]);
 
+  const pollTrainJob = useCallback(
+    async (jobId: string) => {
+      while (true) {
+        const stRes = await fetch(`/api/train/status?job_id=${encodeURIComponent(jobId)}`);
+        const st = await stRes.json();
+        setTrainProgress({
+          percent: Number(st.percent || 0),
+          stage: st.stage || 'Training...',
+          status: st.status || 'running',
+        });
+        if (st.status === 'done') {
+          onToast(`Training complete! Saved ${st.out_weights}`);
+          break;
+        }
+        if (st.status === 'error' || !st.ok) {
+          onToast(st.error || 'Training failed', '#b91c1c');
+          break;
+        }
+        await new Promise((r) => window.setTimeout(r, 1000));
+      }
+    },
+    [onToast],
+  );
+
+  const startTraining = useCallback(async () => {
+    await saveCurrent(false);
+    const epochsNum = Math.max(1, Math.min(300, parseInt(trainEpochs, 10) || 35));
+    setTrainProgress({ percent: 0, stage: 'Starting YOLO training...', status: 'running' });
+    try {
+      const res = await fetch('/api/train/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dataset: activeDatasetRef.current,
+          epochs: epochsNum,
+          out_weights: trainOutWeights.trim() || 'models/eu_wheel_v3.pt',
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok || !data.job_id) {
+        setTrainProgress(null);
+        onToast(data.error || 'Unable to start training', '#b91c1c');
+        return;
+      }
+      await pollTrainJob(data.job_id);
+    } catch (e) {
+      setTrainProgress(null);
+      onToast(String(e), '#b91c1c');
+    }
+  }, [onToast, pollTrainJob, saveCurrent, trainEpochs, trainOutWeights]);
+
+  // Reconnect to an already-running training job if the page was refreshed
+  useEffect(() => {
+    void fetch('/api/train/status')
+      .then((r) => r.json())
+      .then((st) => {
+        if (st.status === 'running' && st.job_id) {
+          void pollTrainJob(st.job_id);
+        }
+      })
+      .catch(() => {});
+  }, [pollTrainJob]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1217,6 +1283,62 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
                     <div className="split-progress-fill" style={{ width: `${splitProgress.percent}%` }} />
                   </div>
                   <div className="split-progress-label">{splitProgress.stage}</div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeSplit === 'raw' && (
+            <div className="section">
+              <div className="sec-title">Train YOLO Model</div>
+              <div className="btn-row">
+                <div className="field">
+                  <label htmlFor="trainEpochs">Epochs</label>
+                  <input
+                    id="trainEpochs"
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={trainEpochs}
+                    onChange={(e) => setTrainEpochs(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="trainWeights">Output .pt</label>
+                  <input
+                    id="trainWeights"
+                    type="text"
+                    value={trainOutWeights}
+                    onChange={(e) => setTrainOutWeights(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="primary full"
+                disabled={trainProgress?.status === 'running'}
+                onClick={() => void startTraining()}
+              >
+                {trainProgress?.status === 'running'
+                  ? `Training... ${trainProgress.percent.toFixed(0)}%`
+                  : 'Train Model (GPU/CPU)'}
+              </button>
+              {trainProgress && (
+                <div
+                  className="split-progress"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(trainProgress.percent)}
+                >
+                  <div className="split-progress-track">
+                    <div className="split-progress-fill" style={{ width: `${trainProgress.percent}%` }} />
+                  </div>
+                  <div className="split-progress-label" title={trainProgress.stage}>
+                    {trainProgress.stage}
+                  </div>
                 </div>
               )}
             </div>
