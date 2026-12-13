@@ -898,6 +898,38 @@ kbd {
   pointer-events: none;
 }
 
+.gt-overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gt-roi-box {
+  position: absolute;
+  border: 2px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+  box-sizing: border-box;
+}
+
+.gt-hyst-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(251, 146, 60, 0.2);
+  border-left: 1.5px solid #fb923c;
+  border-right: 1.5px solid #fb923c;
+  box-sizing: border-box;
+}
+
+.gt-center-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #facc15;
+  transform: translateX(-1px);
+}
+
 .gt-count-pill {
   font-size: 14px;
   font-weight: 700;

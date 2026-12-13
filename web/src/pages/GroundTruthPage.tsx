@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppBar } from '../components/AppBar';
-import type { RoiNormalized, StudioRoute } from '../types';
+import type { RoiMeta, RoiNormalized, StudioRoute } from '../types';
 
 interface GroundTruthPageProps {
   onNavigate: (route: StudioRoute) => void;
@@ -24,19 +24,35 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
   const [gtAxles, setGtAxles] = useState<number>(0);
   const [gtDirection, setGtDirection] = useState<'L->R' | 'R->L'>('L->R');
   const [playbackRate, setPlaybackRate] = useState<number>(0.5);
-  const [lineXFrac, setLineXFrac] = useState<number>(0.5);
+  const [activeRoi, setActiveRoi] = useState<RoiNormalized>({
+    x_min: 0.05,
+    x_max: 0.95,
+    y_min: 0.45,
+    y_max: 0.75,
+    line_x: 0.5,
+  });
+  const [videoWidth, setVideoWidth] = useState<number>(1280);
+  const [hysteresisPx, setHysteresisPx] = useState<number>(16);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const syncFormForClip = useCallback((clipPath: string, map: Record<string, GroundTruthEntry>) => {
+  const loadClipContext = useCallback(async (clipPath: string, map: Record<string, GroundTruthEntry>) => {
     const entry = map[clipPath];
     if (entry) {
       setGtAxles(entry.expected_axles ?? 0);
       setGtDirection(entry.expected_direction === 'R->L' ? 'R->L' : 'L->R');
-      setLineXFrac(entry.roi?.line_x ?? 0.5);
     } else {
       setGtAxles(0);
       setGtDirection('L->R');
-      setLineXFrac(0.5);
+    }
+    if (!clipPath) return;
+    try {
+      const res = await fetch(`/api/roi/meta?video=${encodeURIComponent(clipPath)}`);
+      const meta: RoiMeta = await res.json();
+      setVideoWidth(Math.max(1, meta.width || 1280));
+      setHysteresisPx(Math.max(0, meta.hysteresis_px ?? 16));
+      setActiveRoi(entry?.roi ?? meta.roi);
+    } catch {
+      if (entry?.roi) setActiveRoi(entry.roi);
     }
   }, []);
 
@@ -54,12 +70,12 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
         setClips(list);
         const first = list[0] || '';
         setSelectedVideo(first);
-        syncFormForClip(first, byPath);
+        await loadClipContext(first, byPath);
       } catch {
         onToast('Failed to load clips or ground truth manifest', '#b91c1c');
       }
     })();
-  }, [onToast, syncFormForClip]);
+  }, [loadClipContext, onToast]);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -165,7 +181,7 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
             onChange={(e) => {
               const v = e.target.value;
               setSelectedVideo(v);
-              syncFormForClip(v, gtByPath);
+              void loadClipContext(v, gtByPath);
             }}
             style={{ maxWidth: 290 }}
           >
@@ -307,12 +323,46 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
               preload="metadata"
               onLoadedMetadata={(e) => {
                 e.currentTarget.playbackRate = playbackRate;
+                if (e.currentTarget.videoWidth > 0) {
+                  setVideoWidth(e.currentTarget.videoWidth);
+                }
               }}
               onPlay={(e) => {
                 e.currentTarget.blur();
               }}
             />
-            <div className="gt-line-overlay" style={{ left: `${(lineXFrac * 100).toFixed(2)}%` }} />
+            {(() => {
+              const roiW = Math.max(0.01, activeRoi.x_max - activeRoi.x_min);
+              const roiH = Math.max(0.01, activeRoi.y_max - activeRoi.y_min);
+              const hystFrac = hysteresisPx / Math.max(1, videoWidth);
+              const lineRelPct = ((activeRoi.line_x - activeRoi.x_min) / roiW) * 100;
+              const bandLeftPct = Math.max(0, ((activeRoi.line_x - hystFrac - activeRoi.x_min) / roiW) * 100);
+              const bandRightPct = Math.min(100, ((activeRoi.line_x + hystFrac - activeRoi.x_min) / roiW) * 100);
+              return (
+                <div className="gt-overlay-layer" aria-hidden="true">
+                  <div
+                    className="gt-roi-box"
+                    style={{
+                      left: `${(activeRoi.x_min * 100).toFixed(2)}%`,
+                      top: `${(activeRoi.y_min * 100).toFixed(2)}%`,
+                      width: `${(roiW * 100).toFixed(2)}%`,
+                      height: `${(roiH * 100).toFixed(2)}%`,
+                    }}
+                  >
+                    {hysteresisPx > 0 && (
+                      <div
+                        className="gt-hyst-band"
+                        style={{
+                          left: `${bandLeftPct.toFixed(2)}%`,
+                          width: `${Math.max(0, bandRightPct - bandLeftPct).toFixed(2)}%`,
+                        }}
+                      />
+                    )}
+                    <div className="gt-center-line" style={{ left: `${lineRelPct.toFixed(2)}%` }} />
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         ) : (
           <div style={{ color: '#9aa7b8' }}>No MP4 clips found in output/clips/.</div>
