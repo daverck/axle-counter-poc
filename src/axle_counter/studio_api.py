@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import mimetypes
 import socket
+import sys
 import threading
 import uuid
 import webbrowser
@@ -91,6 +93,9 @@ class UvicornServerAdapter:
         self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
     def serve_forever(self) -> None:
+        if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
+            # Avoid noisy ProactorEventLoop WinError 10054 tracebacks when browsers abort HTTP 206 video ranges
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
         self._server.run(sockets=[self._sock])
 
     def shutdown(self) -> None:
