@@ -1,0 +1,288 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppBar } from '../components/AppBar';
+import type { RoiNormalized, StudioRoute } from '../types';
+
+interface GroundTruthPageProps {
+  onNavigate: (route: StudioRoute) => void;
+  onToast: (message: string, color?: string) => void;
+  onOpenShortcuts: () => void;
+}
+
+interface GroundTruthEntry {
+  name?: string;
+  path: string;
+  expected_axles: number | null;
+  expected_direction: 'L->R' | 'R->L' | 'UNKNOWN' | null;
+  enabled?: boolean;
+  roi?: RoiNormalized;
+}
+
+export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: GroundTruthPageProps) {
+  const [clips, setClips] = useState<string[]>([]);
+  const [selectedVideo, setSelectedVideo] = useState('');
+  const [gtByPath, setGtByPath] = useState<Record<string, GroundTruthEntry>>({});
+  const [gtAxles, setGtAxles] = useState<number>(0);
+  const [gtDirection, setGtDirection] = useState<'L->R' | 'R->L'>('L->R');
+  const [playbackRate, setPlaybackRate] = useState<number>(0.5);
+  const [lineXFrac, setLineXFrac] = useState<number>(0.5);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const syncFormForClip = useCallback((clipPath: string, map: Record<string, GroundTruthEntry>) => {
+    const entry = map[clipPath];
+    if (entry) {
+      setGtAxles(entry.expected_axles ?? 0);
+      setGtDirection(entry.expected_direction === 'R->L' ? 'R->L' : 'L->R');
+      setLineXFrac(entry.roi?.line_x ?? 0.5);
+    } else {
+      setGtAxles(0);
+      setGtDirection('L->R');
+      setLineXFrac(0.5);
+    }
+  }, []);
+
+  useEffect(() => {
+    document.title = 'Axle Counter Studio — Ground Truth';
+    void (async () => {
+      try {
+        const [clipsRes, gtRes] = await Promise.all([fetch('/api/roi/clips'), fetch('/api/ground-truth')]);
+        const clipsData = await clipsRes.json();
+        const gtData = await gtRes.json();
+        const byPath: Record<string, GroundTruthEntry> = gtData.by_path || {};
+        setGtByPath(byPath);
+
+        const list: string[] = clipsData.clips || [];
+        setClips(list);
+        const first = list[0] || '';
+        setSelectedVideo(first);
+        syncFormForClip(first, byPath);
+      } catch {
+        onToast('Failed to load clips or ground truth manifest', '#b91c1c');
+      }
+    })();
+  }, [onToast, syncFormForClip]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, selectedVideo]);
+
+  const saveGroundTruth = useCallback(async () => {
+    if (!selectedVideo) return;
+    const existingRoi = gtByPath[selectedVideo]?.roi;
+    const res = await fetch('/api/ground-truth/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: selectedVideo,
+        expected_axles: gtAxles,
+        expected_direction: gtDirection,
+        roi: existingRoi ?? null,
+        enabled: true,
+      }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setGtByPath((prev) => ({ ...prev, [selectedVideo]: data.entry }));
+      onToast(`Saved ground truth (${gtAxles} axles, ${gtDirection}) to ${data.manifest}`);
+    } else {
+      onToast(data.error || 'Failed to save ground truth', '#b91c1c');
+    }
+  }, [gtAxles, gtByPath, gtDirection, onToast, selectedVideo]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'SELECT' || tag === 'INPUT') return;
+      if (e.code === 'Space' || e.key === '+') {
+        e.preventDefault();
+        setGtAxles((c) => c + 1);
+      } else if (e.key === 'Backspace' || e.key === '-') {
+        e.preventDefault();
+        setGtAxles((c) => Math.max(0, c - 1));
+      } else if (e.key === '0') {
+        setGtAxles(0);
+      } else if (e.key === 'k' || e.key === 'K') {
+        const vid = videoRef.current;
+        if (vid) {
+          if (vid.paused) void vid.play();
+          else vid.pause();
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        void saveGroundTruth();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [saveGroundTruth]);
+
+  const countedTotal = Object.values(gtByPath).filter((e) => e.enabled && e.expected_axles !== null).length;
+
+  return (
+    <div className="studio-shell">
+      <AppBar
+        activeRoute="/ground-truth"
+        onNavigate={onNavigate}
+        onOpenShortcuts={onOpenShortcuts}
+        rightSlot={
+          <>
+            <span className="stat-pill">
+              Counted: {countedTotal} / {clips.length} clip(s)
+            </span>
+            <button type="button" className="success" onClick={() => void saveGroundTruth()}>
+              Save to ground_truth_clips.yaml
+            </button>
+          </>
+        }
+      />
+
+      <div className="subbar">
+        <div className="group">
+          <label htmlFor="gtClipSelect">Clip</label>
+          <select
+            id="gtClipSelect"
+            value={selectedVideo}
+            onChange={(e) => {
+              const v = e.target.value;
+              setSelectedVideo(v);
+              syncFormForClip(v, gtByPath);
+            }}
+            style={{ maxWidth: 290 }}
+          >
+            {clips.map((c) => {
+              const gt = gtByPath[c];
+              const prefix = gt?.enabled && gt.expected_axles !== null ? `✓ [${gt.expected_axles}] ` : '';
+              return (
+                <option key={c} value={c}>
+                  {prefix}
+                  {c.replace('output/clips/', '')}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        <div className="toggle-group" role="group" aria-label="Playback Speed">
+          {[0.25, 0.5, 1].map((spd) => (
+            <button
+              key={spd}
+              type="button"
+              className={`toggle-btn${playbackRate === spd ? ' active' : ''}`}
+              aria-pressed={playbackRate === spd}
+              onClick={() => setPlaybackRate(spd)}
+            >
+              {spd}×
+            </button>
+          ))}
+        </div>
+
+        <div className="gt-stepper" role="group" aria-label="Axle counter">
+          <button
+            type="button"
+            aria-label="Decrease axle count"
+            title="Decrease (-1 / Backspace)"
+            onClick={() => setGtAxles((c) => Math.max(0, c - 1))}
+          >
+            −
+          </button>
+          <label htmlFor="gtAxlesInput" className="gt-stepper-lbl">
+            Axles
+          </label>
+          <input
+            id="gtAxlesInput"
+            type="number"
+            min={0}
+            max={999}
+            value={gtAxles}
+            onChange={(e) => {
+              const parsed = parseInt(e.target.value, 10);
+              setGtAxles(Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
+            }}
+            aria-label="Expected axle count"
+          />
+          <button
+            type="button"
+            className="primary"
+            aria-label="Increase axle count"
+            title="Increase (+1 / Space)"
+            onClick={() => setGtAxles((c) => c + 1)}
+          >
+            +1 (Space)
+          </button>
+        </div>
+
+        <button type="button" onClick={() => setGtAxles(0)}>
+          Reset
+        </button>
+
+        <div className="toggle-group" role="group" aria-label="Train Direction">
+          <button
+            type="button"
+            className={`toggle-btn${gtDirection === 'L->R' ? ' active' : ''}`}
+            aria-pressed={gtDirection === 'L->R'}
+            onClick={() => setGtDirection('L->R')}
+          >
+            L → R
+          </button>
+          <button
+            type="button"
+            className={`toggle-btn${gtDirection === 'R->L' ? ' active' : ''}`}
+            aria-pressed={gtDirection === 'R->L'}
+            onClick={() => setGtDirection('R->L')}
+          >
+            R → L
+          </button>
+        </div>
+      </div>
+
+      <details className="info-banner">
+        <summary>Guide: How to hand-count clips for axle-counter eval</summary>
+        <div className="info-grid">
+          <div className="info-item">
+            <strong>What is this tab for?</strong>
+            <span>
+              Creates verified ground-truth counts in <code>ground_truth_clips.yaml</code> so you can benchmark YOLO +
+              ByteTrack accuracy automatically with <code>uv run axle-counter eval</code>.
+            </span>
+          </div>
+          <div className="info-item">
+            <strong>Workflow</strong>
+            <span>
+              Pick a clean single-shot clip, play at <b>0.5×</b> or <b>0.25×</b>, tap <b>Space</b> (or <b>+1</b>) as
+              each wheel crosses the yellow reference line, pick the travel direction, and click <b>Save</b>.
+            </span>
+          </div>
+        </div>
+      </details>
+
+      <main className="roi-stage">
+        {selectedVideo ? (
+          <div className="gt-video-wrap">
+            <video
+              ref={videoRef}
+              key={selectedVideo}
+              src={`/video?path=${encodeURIComponent(selectedVideo)}`}
+              controls
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                e.currentTarget.playbackRate = playbackRate;
+              }}
+            />
+            <div className="gt-line-overlay" style={{ left: `${(lineXFrac * 100).toFixed(2)}%` }} />
+          </div>
+        ) : (
+          <div style={{ color: '#9aa7b8' }}>No MP4 clips found in output/clips/.</div>
+        )}
+      </main>
+
+      <footer className="studio-footer">
+        <div>
+          <b>K:</b> Play / Pause &nbsp;|&nbsp; <b>Space / +:</b> +1 Axle &nbsp;|&nbsp; <b>Backspace / -:</b> −1
+          &nbsp;|&nbsp; <b>0:</b> Reset &nbsp;|&nbsp; <b>Enter:</b> Save to ground_truth_clips.yaml
+        </div>
+        <div>{selectedVideo}</div>
+      </footer>
+    </div>
+  );
+}

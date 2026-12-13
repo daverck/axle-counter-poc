@@ -171,6 +171,7 @@ def create_studio_app(
 
     @app.get("/", include_in_schema=False)
     @app.get("/roi", include_in_schema=False)
+    @app.get("/ground-truth", include_in_schema=False)
     @app.get("/audit", include_in_schema=False)
     def spa_index() -> Response:
         return _render_spa_html(standalone_roi=False, field_mode=field_mode)
@@ -806,7 +807,10 @@ def run_interactive_labeler(
         print("Tabs: /roi (ROI Picker) | /audit (Audit Report) | /docs (OpenAPI). Press Ctrl+C to stop.", flush=True)
     else:
         print(f"Axle Counter Studio running at {url} (initial dataset: {initial_ds})", flush=True)
-        print("Tabs: / (Labeler) | /roi (ROI Picker) | /audit (Audit Report) | /docs (OpenAPI). Press Ctrl+C to stop.", flush=True)
+        print(
+            "Tabs: / (Labeler) | /roi (ROI Picker) | /ground-truth (Ground Truth) | /audit (Audit) | /docs (OpenAPI). Press Ctrl+C to stop.",
+            flush=True,
+        )
     if not no_browser and not field_mode:
         webbrowser.open(url)
     try:

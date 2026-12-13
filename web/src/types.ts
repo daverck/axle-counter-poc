@@ -1,4 +1,4 @@
-export type StudioRoute = '/' | '/roi' | '/audit';
+export type StudioRoute = '/' | '/roi' | '/ground-truth' | '/audit';
 
 export interface DatasetInfo {
   splits: string[];

@@ -13,6 +13,7 @@ interface AppBarProps {
 const TABS: { route: StudioRoute; label: string }[] = [
   { route: '/', label: 'Labeler' },
   { route: '/roi', label: 'ROI Picker' },
+  { route: '/ground-truth', label: 'Ground Truth' },
   { route: '/audit', label: 'Audit Report' },
 ];
 
@@ -24,7 +25,7 @@ export function AppBar({
   onOpenShortcuts,
   rightSlot,
 }: AppBarProps) {
-  const visibleTabs = fieldMode ? TABS.filter((t) => t.route !== '/') : TABS;
+  const visibleTabs = fieldMode ? TABS.filter((t) => t.route === '/roi' || t.route === '/audit') : TABS;
   return (
     <header className="appbar">
       <h1 className="brand">

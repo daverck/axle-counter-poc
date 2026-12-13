@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Toast } from './components/Toast';
 import { AuditReportPage } from './pages/AuditReportPage';
+import { GroundTruthPage } from './pages/GroundTruthPage';
 import { LabelerPage } from './pages/LabelerPage';
 import { RoiPickerPage } from './pages/RoiPickerPage';
 import type { StudioRoute, ToastState } from './types';
@@ -9,6 +10,7 @@ import type { StudioRoute, ToastState } from './types';
 function normalizeRoute(pathname: string, fieldMode: boolean): StudioRoute {
   if (pathname.startsWith('/roi')) return '/roi';
   if (pathname.startsWith('/audit')) return '/audit';
+  if (pathname.startsWith('/ground-truth') && !fieldMode) return '/ground-truth';
   return fieldMode ? '/audit' : '/';
 }
 
@@ -33,7 +35,7 @@ export function App() {
 
   const navigate = useCallback(
     (next: StudioRoute) => {
-      const target: StudioRoute = fieldMode && next === '/' ? '/audit' : next;
+      const target: StudioRoute = fieldMode && (next === '/' || next === '/ground-truth') ? '/audit' : next;
       if (window.location.pathname !== target) {
         window.history.pushState({}, '', target);
       }
@@ -68,6 +70,8 @@ export function App() {
         <RoiPickerPage onNavigate={navigate} standalone onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/roi' ? (
         <RoiPickerPage onNavigate={navigate} fieldMode={fieldMode} onToast={showToast} onOpenShortcuts={openShortcuts} />
+      ) : route === '/ground-truth' && !fieldMode ? (
+        <GroundTruthPage onNavigate={navigate} onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/audit' || fieldMode ? (
         <AuditReportPage onNavigate={navigate} fieldMode={fieldMode} onOpenShortcuts={openShortcuts} />
       ) : (
