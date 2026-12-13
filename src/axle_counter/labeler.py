@@ -832,7 +832,7 @@ def run_interactive_labeler(
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping labeler...", flush=True)
+        print("\nStopping studio...", flush=True)
     finally:
         server.server_close()
 
