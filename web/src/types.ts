@@ -39,10 +39,11 @@ export interface RoiMeta {
 }
 
 export interface AuditRow {
-  status: 'MATCH' | 'MISMATCH' | 'CAMERA_ONLY' | 'FBG_ONLY' | string;
+  status: 'MATCH' | 'MISMATCH' | 'CAMERA_ONLY' | 'REF_ONLY' | 'FBG_ONLY' | string;
   timestamp_utc: string;
   camera_axles: number | null;
-  fbg_axles: number | null;
+  reference_axles: number | null;
+  fbg_axles?: number | null;
   time_diff_seconds: number | null;
   debug_video_path?: string | null;
   clip_path?: string | null;
@@ -53,10 +54,12 @@ export interface AuditSummary {
   matches: number;
   mismatches: number;
   camera_only: number;
-  fbg_only: number;
+  reference_only: number;
+  fbg_only?: number;
   match_rate_percent: number;
   total_camera_axles: number;
-  total_fbg_axles: number;
+  total_reference_axles: number;
+  total_fbg_axles?: number;
   max_abs_dt: number | null;
 }
 

@@ -549,6 +549,7 @@ tr:hover td {
 }
 
 .b-CAMERA_ONLY,
+.b-REF_ONLY,
 .b-FBG_ONLY {
   background: #78350f;
   color: #fde68a;

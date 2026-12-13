@@ -183,26 +183,36 @@ def create_studio_app(
         except json.JSONDecodeError:
             return HealthApiResponse(exists=False, heartbeat=None)
 
+    @app.get("/api/audit/csvs", tags=["Field & Audit"])
+    def list_audit_csvs() -> dict[str, list[str]]:
+        """List discovered CSV passage logs under output/ for quick selection in /audit."""
+        out_root = Path("output")
+        found = sorted(p.as_posix() for p in out_root.rglob("*.csv")) if out_root.exists() else []
+        return {"csvs": found}
+
     @app.get("/api/audit", tags=["Field & Audit"])
     def get_audit(
         camera_csv: str = Query(default="output/camera_passages.csv"),
-        fbg_csv: str = Query(default="output/synth/fbg_passages.csv"),
+        reference_csv: str | None = Query(default=None, description="Reference sensor CSV (e.g. magnetic head ELS-95/96)."),
+        fbg_csv: str | None = Query(default=None, description="Alias for reference_csv."),
         tolerance: float = Query(default=15.0, ge=0.0),
     ) -> dict[str, Any]:
-        """Cross-check Camera CSV against Alstom's FBG CSV within the specified time tolerance."""
+        """Cross-check Camera CSV against a Reference Sensor CSV (e.g. Magnetic Head) within time tolerance."""
+        ref_raw = reference_csv or fbg_csv or "output/magnetic_passages.csv"
         cam_p = Path(camera_csv)
-        fbg_p = Path(fbg_csv)
+        ref_p = Path(ref_raw)
         if not cam_p.exists():
             return {"ok": False, "error": f"Camera CSV not found: {cam_p}"}
-        if not fbg_p.exists():
-            return {"ok": False, "error": f"FBG CSV not found: {fbg_p}"}
-        rows = compare_csvs(cam_p, fbg_p, tolerance_seconds=tolerance)
+        if not ref_p.exists():
+            return {"ok": False, "error": f"Reference CSV not found: {ref_p}"}
+        rows = compare_csvs(cam_p, ref_p, tolerance_seconds=tolerance)
         matches = sum(1 for r in rows if r.status == "MATCH")
         mismatches = sum(1 for r in rows if r.status == "MISMATCH")
         cam_only = sum(1 for r in rows if r.status == "CAMERA_ONLY")
-        fbg_only = sum(1 for r in rows if r.status == "FBG_ONLY")
+        ref_only = sum(1 for r in rows if r.status == "FBG_ONLY")
         matched_total = matches + mismatches
         dts = [abs(r.time_diff_seconds) for r in rows if r.time_diff_seconds is not None]
+        total_ref_axles = sum(r.fbg_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH"))
         return {
             "ok": True,
             "summary": {
@@ -210,18 +220,21 @@ def create_studio_app(
                 "matches": matches,
                 "mismatches": mismatches,
                 "camera_only": cam_only,
-                "fbg_only": fbg_only,
+                "reference_only": ref_only,
+                "fbg_only": ref_only,
                 "matched_total": matched_total,
                 "match_rate_percent": (100.0 * matches / matched_total) if matched_total else 0.0,
                 "total_camera_axles": sum(r.camera_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
-                "total_fbg_axles": sum(r.fbg_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
+                "total_reference_axles": total_ref_axles,
+                "total_fbg_axles": total_ref_axles,
                 "max_abs_dt": max(dts) if dts else None,
             },
             "rows": [
                 {
-                    "status": r.status,
+                    "status": "REF_ONLY" if r.status == "FBG_ONLY" else r.status,
                     "timestamp_utc": r.timestamp_utc,
                     "camera_axles": r.camera_axles,
+                    "reference_axles": r.fbg_axles,
                     "fbg_axles": r.fbg_axles,
                     "time_diff_seconds": r.time_diff_seconds,
                     "clip_path": r.clip_path,
