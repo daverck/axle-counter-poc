@@ -436,6 +436,34 @@ export function RoiPickerPage({ onNavigate, standalone = false, onToast, onOpenS
         </span>
       </div>
 
+      <details className="info-banner" open>
+        <summary>Guide: What is ROI &amp; how should I set the boundaries?</summary>
+        <div className="info-grid">
+          <div className="info-item">
+            <strong>What does ROI stand for?</strong>
+            <span>
+              <b>Region of Interest</b> (cyan box) — the active zone where the YOLO detector searches for train wheels.
+              Everything outside it (sky, trees, catenary, background traffic) is ignored.
+            </span>
+          </div>
+          <div className="info-item">
+            <strong>Where should the ROI boundaries be set?</strong>
+            <span>
+              Frame the <b>wheel &amp; rail corridor</b>: vertically from just below the railhead to slightly above the
+              wheel tops / bogie skirt, and horizontally with generous margin on both sides of the{' '}
+              <b>yellow counting line</b> so the tracker locks onto each wheel before and after crossing.
+            </span>
+          </div>
+          <div className="info-item">
+            <strong>What is the orange band?</strong>
+            <span>
+              The <b>hysteresis buffer</b> (±hysteresis_px around the yellow line). A wheel must enter one side and exit
+              the other to count once — preventing double-counts from detection jitter.
+            </span>
+          </div>
+        </div>
+      </details>
+
       <main className="roi-stage">
         <canvas
           ref={canvasRef}
