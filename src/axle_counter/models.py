@@ -98,6 +98,27 @@ class WatchConfig:
 
 
 @dataclass
+class MqttConfig:
+    enabled: bool = False
+    broker_host: str = "localhost"
+    broker_port: int = 1883
+    client_id: str = "axle-counter-camera-01"
+    technology: str = "camera-yolo"
+    topic_passages: str = "alstom/poc/axle-counter/camera-yolo/passages"
+    topic_health: str = "alstom/poc/axle-counter/camera-yolo/health"
+    qos: int = 1
+    keepalive_seconds: int = 60
+    heartbeat_interval_seconds: float = 60.0
+    outbox_db: str = "output/mqtt_outbox.db"
+    publish_zero_axle: bool = False
+    tls_enabled: bool = False
+    tls_ca_certs: str = ""
+    tls_insecure: bool = False
+    username_env: str = "AXLE_MQTT_USERNAME"
+    password_env: str = "AXLE_MQTT_PASSWORD"
+
+
+@dataclass
 class AppConfig:
     source: SourceConfig = field(default_factory=SourceConfig)
     recorder: RecorderConfig = field(default_factory=RecorderConfig)
@@ -105,6 +126,7 @@ class AppConfig:
     counter: CounterConfig = field(default_factory=CounterConfig)
     compare: CompareConfig = field(default_factory=CompareConfig)
     watch: WatchConfig = field(default_factory=WatchConfig)
+    mqtt: MqttConfig = field(default_factory=MqttConfig)
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> AppConfig:
@@ -125,7 +147,8 @@ class AppConfig:
 
         cmp = CompareConfig(**raw.get("compare", {}))
         watch = WatchConfig(**raw.get("watch", {}))
-        return cls(source=src, recorder=rec, roi=roi, counter=cnt, compare=cmp, watch=watch)
+        mqtt = MqttConfig(**raw.get("mqtt", {}))
+        return cls(source=src, recorder=rec, roi=roi, counter=cnt, compare=cmp, watch=watch, mqtt=mqtt)
 
 
 @dataclass

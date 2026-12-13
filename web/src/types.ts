@@ -64,6 +64,13 @@ export interface HeartbeatData {
   status?: string;
   disk_usage_percent?: number;
   clock_sync?: { ntp_synced?: boolean | null };
+  mqtt?: {
+    enabled?: boolean;
+    connected?: boolean;
+    queued_messages?: number;
+    broker?: string;
+    technology?: string;
+  };
   last_passage?: { axle_count: number; direction: string; timestamp_utc: string } | null;
   clips_processed?: number;
   updated_utc?: string;

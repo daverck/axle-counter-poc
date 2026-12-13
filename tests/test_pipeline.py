@@ -557,6 +557,200 @@ def test_labeler_split_modes_block_and_group(tmp_path: Path) -> None:
     assert tr_vids.isdisjoint(va_vids)
 
 
+def test_mqtt_outbox_persists_fifo_across_reopen(tmp_path: Path) -> None:
+    from axle_counter.mqtt_client import MqttOutbox
+
+    db_path = tmp_path / "mqtt_outbox.db"
+    outbox = MqttOutbox(db_path)
+    id1 = outbox.enqueue("alstom/poc/axle-counter/camera-yolo/passages", '{"passage_id":"p1"}', qos=1)
+    id2 = outbox.enqueue("alstom/poc/axle-counter/camera-yolo/passages", '{"passage_id":"p2"}', qos=1)
+    assert outbox.count() == 2
+    outbox.close()
+
+    # Reopen (simulating reboot / power recovery)
+    reopened = MqttOutbox(db_path)
+    batch = reopened.peek_batch(limit=10)
+    assert [m.id for m in batch] == [id1, id2]
+    assert [m.payload for m in batch] == ['{"passage_id":"p1"}', '{"passage_id":"p2"}']
+    reopened.delete(id1)
+    assert reopened.count() == 1
+    reopened.close()
+
+
+def test_mqtt_publisher_offline_spool_and_flush_on_reconnect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import time
+
+    from axle_counter.models import MqttConfig
+    from axle_counter.mqtt_client import MqttPublisher
+
+    class _FakePublishInfo:
+        def __init__(self, rc: int = 0) -> None:
+            self.rc = rc
+            self._published = rc == 0
+
+        def wait_for_publish(self, timeout: float | None = None) -> None:
+            return None
+
+        def is_published(self) -> bool:
+            return self._published
+
+    class _FakePahoClient:
+        def __init__(self, client_id: str) -> None:
+            self.client_id = client_id
+            self.will: tuple | None = None
+            self.auth: tuple | None = None
+            self.tls_ca: str | None = None
+            self.tls_insecure: bool = False
+            self.published: list[tuple[str, dict, int, bool]] = []
+            self.on_connect = None
+            self.on_disconnect = None
+
+        def will_set(self, topic: str, payload: str, qos: int = 0, retain: bool = False) -> None:
+            self.will = (topic, json.loads(payload), qos, retain)
+
+        def username_pw_set(self, username: str, password: str | None = None) -> None:
+            self.auth = (username, password)
+
+        def tls_set(self, ca_certs: str | None = None) -> None:
+            self.tls_ca = ca_certs
+
+        def tls_insecure_set(self, value: bool) -> None:
+            self.tls_insecure = value
+
+        def reconnect_delay_set(self, min_delay: int = 1, max_delay: int = 120) -> None:
+            return None
+
+        def connect_async(self, host: str, port: int, keepalive: int = 60) -> None:
+            return None
+
+        def loop_start(self) -> None:
+            return None
+
+        def loop_stop(self) -> None:
+            return None
+
+        def disconnect(self) -> None:
+            return None
+
+        def publish(self, topic: str, payload: str, qos: int = 0, retain: bool = False) -> _FakePublishInfo:
+            self.published.append((topic, json.loads(payload), qos, retain))
+            return _FakePublishInfo(rc=0)
+
+    monkeypatch.setenv("AXLE_MQTT_USERNAME", "alstom-poc")
+    monkeypatch.setenv("AXLE_MQTT_PASSWORD", "super-secret")
+
+    fake_holder: dict[str, _FakePahoClient] = {}
+
+    def _factory(cid: str) -> _FakePahoClient:
+        c = _FakePahoClient(cid)
+        fake_holder["client"] = c
+        return c
+
+    cfg = MqttConfig(
+        enabled=True,
+        broker_host="broker.internal",
+        broker_port=8883,
+        client_id="cam-track-01",
+        technology="camera-yolo",
+        topic_passages="alstom/poc/axle-counter/camera-yolo/passages",
+        topic_health="alstom/poc/axle-counter/camera-yolo/health",
+        outbox_db=str(tmp_path / "outbox.db"),
+        tls_enabled=True,
+        tls_ca_certs="/etc/ssl/alstom-ca.pem",
+    )
+    pub = MqttPublisher(cfg, client_factory=_factory)
+    client = fake_holder["client"]
+
+    # Verify LWT, env-var auth, and TLS configuration
+    assert client.will == (
+        "alstom/poc/axle-counter/camera-yolo/health",
+        {"client_id": "cam-track-01", "technology": "camera-yolo", "status": "offline"},
+        1,
+        True,
+    )
+    assert client.auth == ("alstom-poc", "super-secret")
+    assert client.tls_ca == "/etc/ssl/alstom-ca.pem"
+
+    # Broker is offline initially -> 2 passages spool in SQLite outbox
+    pub.publish_passage(PassageEvent("p1", "2026-02-22T09:00:00+00:00", 8, "L->R", "output/clips/p1.mp4"), ntp_synced=True)
+    pub.publish_passage(PassageEvent("p2", "2026-02-22T09:05:00+00:00", 12, "R->L", "output/clips/p2.mp4"), ntp_synced=False)
+    assert pub.outbox.count() == 2
+    assert len(client.published) == 0
+
+    # Simulate broker reconnect -> triggers automatic FIFO flush
+    client.on_connect(client, None, None, 0, None)
+    deadline = time.monotonic() + 2.0
+    while pub.outbox.count() > 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert pub.outbox.count() == 0
+    assert len(client.published) == 2
+    assert [p[1]["passage_id"] for p in client.published] == ["p1", "p2"]
+    assert client.published[0][0] == "alstom/poc/axle-counter/camera-yolo/passages"
+    assert client.published[0][1]["technology"] == "camera-yolo"
+    assert client.published[0][1]["ntp_synced"] is True
+    assert client.published[0][1]["clip_name"] == "p1.mp4"
+    assert client.published[0][2] == 1  # QoS 1
+    pub.close()
+
+
+def test_watch_daemon_publishes_mqtt_and_filters_zero_axle(tmp_path: Path) -> None:
+    import json
+
+    from axle_counter.watch import run_watch
+
+    src_video = tmp_path / "stream.mp4"
+    generate_synthetic_clip(
+        SynthTrainSpec(
+            name="watch_mqtt",
+            num_axles=6,
+            direction="L->R",
+            speed_px_per_frame=11.0,
+            fps=30.0,
+            timestamp_utc="2026-02-22T12:00:00+00:00",
+        ),
+        src_video,
+    )
+
+    class _StubMqtt:
+        def __init__(self) -> None:
+            self.passages: list[tuple[PassageEvent, bool | None]] = []
+            self.healths: list[dict] = []
+
+        def publish_passage(self, event: PassageEvent, *, ntp_synced: bool | None = None) -> int:
+            self.passages.append((event, ntp_synced))
+            return len(self.passages)
+
+        def publish_health(self, payload: dict, *, retain: bool = True) -> bool:
+            self.healths.append(payload)
+            return True
+
+        def status_dict(self) -> dict:
+            return {"enabled": True, "connected": True, "queued_messages": 0, "broker": "stub:1883"}
+
+    cfg = AppConfig()
+    cfg.recorder.output_dir = str(tmp_path / "clips")
+    cfg.counter.output_csv = str(tmp_path / "camera_passages.csv")
+    cfg.counter.debug_video_dir = str(tmp_path / "debug")
+    cfg.watch.heartbeat_file = str(tmp_path / "watch_heartbeat.json")
+    cfg.mqtt.enabled = True
+
+    stub = _StubMqtt()
+    events = run_watch(cfg, source_uri=str(src_video), backend="classical", max_clips=1, save_debug_video=False, mqtt_publisher=stub)
+    assert len(events) == 1
+    assert events[0].axle_count == 6
+    assert len(stub.passages) == 1
+    assert stub.passages[0][0].axle_count == 6
+    assert len(stub.healths) >= 2  # initial running + clip processed + final stopped
+
+    hb = json.loads((tmp_path / "watch_heartbeat.json").read_text(encoding="utf-8"))
+    assert hb["mqtt"]["enabled"] is True
+    assert hb["mqtt"]["connected"] is True
+    assert hb["mqtt"]["queued_messages"] == 0
+
+
+
 
 
 

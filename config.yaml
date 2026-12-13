@@ -1,37 +1,25 @@
-# Camera-based Train Axle Counter POC configuration
-
 source:
-  # RTSP URL for PoE IP camera (e.g. "rtsp://user:pass@192.168.1.50:554/stream1"),
-  # webcam index (e.g. "0"), or path to a local video file.
-  uri: "output/synth/train_01.mp4"
+  uri: output/synth/train_01.mp4
   fps: 30.0
   reconnect_delay_seconds: 2.0
-
 recorder:
-  output_dir: "output/clips"
+  output_dir: output/clips
   pre_roll_seconds: 2.0
   post_roll_seconds: 2.0
-  # Fraction of ROI pixels with frame-to-frame change required to trigger recording
   motion_threshold: 0.015
   pixel_diff_threshold: 25
   min_clip_frames: 15
-
 roi:
-  # Normalized coordinates (0.0 to 1.0) framing the rail & wheel zone
   x_min: 0.05
   x_max: 0.95
-  y_min: 0.60
-  y_max: 0.92
-  # Virtual counting line X position inside the full frame (0.0 to 1.0)
-  line_x: 0.50
-
+  y_min: 0.4125
+  y_max: 0.7069
+  line_x: 0.5
 counter:
-  # "classical" (zero-training OpenCV) or "yolo" (Ultralytics .pt/.onnx/.ncnn or YOLO-World)
-  backend: "classical"
-  output_csv: "output/camera_passages.csv"
+  backend: classical
+  output_csv: output/camera_passages.csv
   save_debug_video: true
-  debug_video_dir: "output/debug"
-  # Classical detector parameters
+  debug_video_dir: output/debug
   classical:
     min_wheel_area: 180
     max_wheel_area: 8000
@@ -39,32 +27,42 @@ counter:
     min_aspect_ratio: 0.45
     max_aspect_ratio: 2.2
     bg_diff_threshold: 28
-  # YOLO / YOLO-World detector parameters
   yolo:
-    # Use a custom wheel detector (e.g. "models/eu_wheel_v2.pt" or "models/wheel_yolo11n_ncnn_model")
-    weights: "models/eu_wheel_v2.pt"
-    confidence: 0.30
+    weights: models/eu_wheel_v2.pt
+    confidence: 0.3
     imgsz: 640
     use_roi_crop: false
-    # Ultralytics tracker config ("bytetrack.yaml", "botsort.yaml", or "" to disable)
-    tracker: "bytetrack.yaml"
-    # Only used when weights is a YOLO-World model
+    tracker: bytetrack.yaml
     world_classes:
-      - "train wheel"
-      - "wheel"
-  # Shared line-crossing tracker parameters
+    - train wheel
+    - wheel
   tracker:
     max_match_distance_px: 85.0
     max_missing_frames: 6
     min_frames_between_counts: 3
-    # Dual-line hysteresis half-width around line_x (pixels; 0 = single line)
     hysteresis_px: 16
-
 compare:
   tolerance_seconds: 15.0
-
 watch:
   max_disk_usage_percent: 85.0
   min_clips_to_keep: 10
-  heartbeat_file: "output/watch_heartbeat.json"
+  heartbeat_file: output/watch_heartbeat.json
   process_existing_uncounted: true
+mqtt:
+  enabled: false
+  broker_host: localhost
+  broker_port: 1883
+  client_id: axle-counter-camera-01
+  technology: camera-yolo
+  topic_passages: alstom/poc/axle-counter/camera-yolo/passages
+  topic_health: alstom/poc/axle-counter/camera-yolo/health
+  qos: 1
+  keepalive_seconds: 60
+  heartbeat_interval_seconds: 60.0
+  outbox_db: output/mqtt_outbox.db
+  publish_zero_axle: false
+  tls_enabled: false
+  tls_ca_certs: ""
+  tls_insecure: false
+  username_env: AXLE_MQTT_USERNAME
+  password_env: AXLE_MQTT_PASSWORD

@@ -10,6 +10,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from axle_counter.counter import (
     ClassicalWheelDetector,
@@ -19,6 +20,7 @@ from axle_counter.counter import (
     write_passages_csv,
 )
 from axle_counter.models import AppConfig, PassageEvent
+from axle_counter.mqtt_client import MqttPublisher
 from axle_counter.recorder import RingBufferRecorder, get_clock_sync_status
 
 
@@ -81,6 +83,19 @@ def find_uncounted_clips(clips_dir: str | Path, csv_path: str | Path) -> list[Pa
     ]
 
 
+def _read_sidecar_ntp_synced(clip_path: Path) -> bool | None:
+    sidecar = clip_path.with_suffix(".json")
+    if sidecar.exists():
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            cs = meta.get("clock_sync")
+            if isinstance(cs, dict) and "ntp_synced" in cs:
+                return cs["ntp_synced"]
+        except (json.JSONDecodeError, OSError):
+            pass
+    return get_clock_sync_status().get("ntp_synced")
+
+
 def _write_heartbeat(
     heartbeat_path: Path,
     *,
@@ -90,10 +105,11 @@ def _write_heartbeat(
     pruned_files: int,
     disk_usage_pct: float,
     last_event: PassageEvent | None,
+    mqtt_status: dict[str, Any] | None = None,
     status: str = "running",
-) -> None:
+) -> dict[str, Any]:
     heartbeat_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "status": status,
         "started_utc": started_utc,
         "updated_utc": datetime.now(UTC).isoformat(),
@@ -102,6 +118,7 @@ def _write_heartbeat(
         "pruned_files": pruned_files,
         "disk_usage_percent": disk_usage_pct,
         "clock_sync": get_clock_sync_status(),
+        "mqtt": mqtt_status if mqtt_status is not None else {"enabled": False},
         "last_passage": (
             {
                 "passage_id": last_event.passage_id,
@@ -115,6 +132,7 @@ def _write_heartbeat(
         ),
     }
     heartbeat_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
 
 
 def run_watch(
@@ -124,8 +142,9 @@ def run_watch(
     max_clips: int | None = None,
     save_debug_video: bool | None = None,
     detector: WheelDetector | None = None,
+    mqtt_publisher: MqttPublisher | None = None,
 ) -> list[PassageEvent]:
-    """Run continuous motion-triggered recording with background axle counting & disk guard."""
+    """Run continuous motion-triggered recording with background axle counting, disk guard & optional MQTT."""
     chosen_backend = backend or config.counter.backend
     clips_dir = Path(config.recorder.output_dir)
     clips_dir.mkdir(parents=True, exist_ok=True)
@@ -134,9 +153,40 @@ def run_watch(
     heartbeat_path = Path(config.watch.heartbeat_file)
     started_utc = datetime.now(UTC).isoformat()
 
+    owns_mqtt = False
+    active_mqtt = mqtt_publisher
+    if active_mqtt is None and config.mqtt.enabled:
+        active_mqtt = MqttPublisher(config.mqtt)
+        active_mqtt.start()
+        owns_mqtt = True
+
     clip_queue: queue.Queue[Path | None] = queue.Queue()
     events: list[PassageEvent] = []
     worker_errors: list[BaseException] = []
+    state_lock = threading.Lock()
+    stats: dict[str, Any] = {
+        "clips_processed": 0,
+        "total_axles": 0,
+        "pruned_files": 0,
+        "last_event": None,
+    }
+    stop_heartbeat = threading.Event()
+
+    def _emit_heartbeat(status: str = "running") -> None:
+        with state_lock:
+            hb_payload = _write_heartbeat(
+                heartbeat_path,
+                started_utc=started_utc,
+                clips_processed=stats["clips_processed"],
+                total_axles=stats["total_axles"],
+                pruned_files=stats["pruned_files"],
+                disk_usage_pct=_disk_usage_percent(clips_dir, shutil.disk_usage),
+                last_event=stats["last_event"],
+                mqtt_status=active_mqtt.status_dict() if active_mqtt is not None else {"enabled": False},
+                status=status,
+            )
+        if active_mqtt is not None:
+            active_mqtt.publish_health(hb_payload, retain=True)
 
     # Queue any uncounted clips left over from before a reboot/power cut
     if config.watch.process_existing_uncounted:
@@ -154,9 +204,6 @@ def run_watch(
 
     def _worker() -> None:
         shared_det: WheelDetector | None = None
-        pruned_total = 0
-        total_axles = 0
-        last_ev: PassageEvent | None = None
         try:
             while True:
                 clip_path = clip_queue.get()
@@ -174,65 +221,58 @@ def run_watch(
                     )
                     write_passages_csv([ev], csv_path, append=True)
                     events.append(ev)
-                    total_axles += ev.axle_count
-                    last_ev = ev
                     print(
                         f"[watch/{ev.backend}] {clip_path.name}: {ev.axle_count} axles ({ev.direction}) -> {csv_path}",
                         flush=True,
                     )
+                    if active_mqtt is not None and (ev.axle_count > 0 or config.mqtt.publish_zero_axle):
+                        ntp_synced = _read_sidecar_ntp_synced(clip_path)
+                        active_mqtt.publish_passage(ev, ntp_synced=ntp_synced)
+
                     pruned = enforce_disk_guard(
                         clips_dir=clips_dir,
                         debug_dir=debug_dir,
                         max_usage_percent=config.watch.max_disk_usage_percent,
                         min_keep=config.watch.min_clips_to_keep,
                     )
-                    pruned_total += len(pruned)
                     if pruned:
-                        print(f"[watch/disk] Pruned {len(pruned)} old file(s) to stay under {config.watch.max_disk_usage_percent}%", flush=True)
-                    _write_heartbeat(
-                        heartbeat_path,
-                        started_utc=started_utc,
-                        clips_processed=len(events),
-                        total_axles=total_axles,
-                        pruned_files=pruned_total,
-                        disk_usage_pct=_disk_usage_percent(clips_dir, shutil.disk_usage),
-                        last_event=last_ev,
-                        status="running",
-                    )
+                        print(
+                            f"[watch/disk] Pruned {len(pruned)} old file(s) to stay under {config.watch.max_disk_usage_percent}%",
+                            flush=True,
+                        )
+                    with state_lock:
+                        stats["clips_processed"] = len(events)
+                        stats["total_axles"] += ev.axle_count
+                        stats["pruned_files"] += len(pruned)
+                        stats["last_event"] = ev
+                    _emit_heartbeat("running")
                 finally:
                     clip_queue.task_done()
         except BaseException as exc:
             worker_errors.append(exc)
-        finally:
-            _write_heartbeat(
-                heartbeat_path,
-                started_utc=started_utc,
-                clips_processed=len(events),
-                total_axles=total_axles,
-                pruned_files=pruned_total,
-                disk_usage_pct=_disk_usage_percent(clips_dir, shutil.disk_usage),
-                last_event=last_ev,
-                status="stopped" if not worker_errors else "error",
-            )
 
-    _write_heartbeat(
-        heartbeat_path,
-        started_utc=started_utc,
-        clips_processed=0,
-        total_axles=0,
-        pruned_files=0,
-        disk_usage_pct=_disk_usage_percent(clips_dir, shutil.disk_usage),
-        last_event=None,
-        status="running",
-    )
+    def _heartbeat_loop() -> None:
+        interval = max(1.0, float(config.mqtt.heartbeat_interval_seconds))
+        while not stop_heartbeat.wait(interval):
+            _emit_heartbeat("running")
+
+    _emit_heartbeat("running")
 
     worker_thread = threading.Thread(target=_worker, name="axle-watch-worker", daemon=False)
     worker_thread.start()
 
+    hb_thread = threading.Thread(target=_heartbeat_loop, name="axle-watch-heartbeat", daemon=True)
+    hb_thread.start()
+
     recorder = RingBufferRecorder(config)
+    mqtt_desc = (
+        f"mqtt={config.mqtt.broker_host}:{config.mqtt.broker_port} ({config.mqtt.topic_passages})"
+        if active_mqtt is not None
+        else "mqtt=off"
+    )
     print(
         f"[watch] Recording from {source_uri or config.source.uri} (backend={chosen_backend}, "
-        f"disk_guard={config.watch.max_disk_usage_percent}%). Press Ctrl+C to stop.",
+        f"disk_guard={config.watch.max_disk_usage_percent}%, {mqtt_desc}). Press Ctrl+C to stop.",
         flush=True,
     )
     try:
@@ -247,6 +287,11 @@ def run_watch(
     finally:
         clip_queue.put(None)
         worker_thread.join()
+        stop_heartbeat.set()
+        hb_thread.join(timeout=1.0)
+        _emit_heartbeat("stopped" if not worker_errors else "error")
+        if owns_mqtt and active_mqtt is not None:
+            active_mqtt.close()
 
     if worker_errors:
         raise worker_errors[0]

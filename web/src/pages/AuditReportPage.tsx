@@ -215,6 +215,21 @@ export function AuditReportPage({ onNavigate, onOpenShortcuts }: AuditReportPage
             )}
           </span>
           <span>
+            <b>MQTT:</b>{' '}
+            {!heartbeat?.mqtt?.enabled ? (
+              <span className="pill p-muted">{heartbeat ? 'disabled' : '-'}</span>
+            ) : heartbeat.mqtt.connected ? (
+              <span className="pill p-ok">
+                connected
+                {heartbeat.mqtt.queued_messages ? ` (${heartbeat.mqtt.queued_messages} queued)` : ''}
+              </span>
+            ) : (
+              <span className="pill p-warn">
+                offline ({heartbeat.mqtt.queued_messages ?? 0} queued)
+              </span>
+            )}
+          </span>
+          <span>
             <b>Last Passage:</b>{' '}
             <span style={{ color: '#cbd5e1' }}>
               {!heartbeat

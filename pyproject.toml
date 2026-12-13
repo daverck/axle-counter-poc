@@ -8,6 +8,7 @@ dependencies = [
     "lap>=0.5.12",
     "numpy>=1.26.0",
     "opencv-python>=4.9.0",
+    "paho-mqtt>=2.1.0",
     "pyyaml>=6.0.1",
     "torch>=2.6.0,<2.7.0",
     "torchvision>=0.21.0,<0.22.0",
