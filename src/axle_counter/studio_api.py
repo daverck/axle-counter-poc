@@ -89,29 +89,39 @@ class UvicornServerAdapter:
             access_log=False,
         )
         self._server = uvicorn.Server(config)
+        self._running = False
 
     def serve_forever(self) -> None:
-        if threading.current_thread() is not threading.main_thread():
-            # Disable uvicorn's own signal handlers only when run inside worker threads (e.g. pytest)
-            self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-        if sys.platform == "win32":
-            # Python 3.13 + uvicorn ignores set_event_loop_policy(); pass loop_factory=SelectorEventLoop
-            # directly so browser-aborted HTTP 206 video ranges don't spam Proactor WinError 10054.
-            asyncio.run(
-                self._server.serve(sockets=[self._sock]),
-                loop_factory=asyncio.SelectorEventLoop,
-            )
-        else:
-            self._server.run(sockets=[self._sock])
+        self._running = True
+        try:
+            if threading.current_thread() is not threading.main_thread():
+                # Disable uvicorn's own signal handlers only when run inside worker threads (e.g. pytest)
+                self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+            if sys.platform == "win32":
+                # Python 3.13 + uvicorn ignores set_event_loop_policy(); pass loop_factory=SelectorEventLoop
+                # directly so browser-aborted HTTP 206 video ranges don't spam Proactor WinError 10054.
+                asyncio.run(
+                    self._server.serve(sockets=[self._sock]),
+                    loop_factory=asyncio.SelectorEventLoop,
+                )
+            else:
+                self._server.run(sockets=[self._sock])
+        finally:
+            self._running = False
+            try:
+                self._sock.close()
+            except OSError:
+                pass
 
     def shutdown(self) -> None:
         self._server.should_exit = True
 
     def server_close(self) -> None:
-        try:
-            self._sock.close()
-        except OSError:
-            pass
+        if not self._running:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
 
 
 def create_studio_app(
