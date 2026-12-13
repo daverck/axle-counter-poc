@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import re
 import shutil
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -245,6 +245,7 @@ def build_yolo_split(
     class_name: str = "train_wheel",
     seed: int = 42,
     split_mode: str = "random",
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[Path, int, int]:
     """Build train/ and valid/ YOLO folders + data.yaml from labeled raw_images/raw_labels.
 
@@ -312,6 +313,11 @@ def build_yolo_split(
                 else:
                     train_pairs.extend(items)
 
+    total_to_copy = len(train_pairs) + len(val_pairs)
+    copied = 0
+    if on_progress is not None:
+        on_progress(0, total_to_copy, "Preparing folders...")
+
     for split_name, pairs in (("train", train_pairs), ("valid", val_pairs)):
         img_dir = root / split_name / "images"
         lbl_dir = root / split_name / "labels"
@@ -324,6 +330,9 @@ def build_yolo_split(
         for img_p, lbl_p in pairs:
             shutil.copy2(img_p, img_dir / img_p.name)
             shutil.copy2(lbl_p, lbl_dir / lbl_p.name)
+            copied += 1
+            if on_progress is not None:
+                on_progress(copied, total_to_copy, f"Copying {split_name} ({copied}/{total_to_copy})...")
 
     existing_names = _read_class_names(root, default_class=class_name)
     data_yaml = root / "data.yaml"
@@ -335,6 +344,8 @@ def build_yolo_split(
         "names": existing_names,
     }
     data_yaml.write_text(yaml.safe_dump(yaml_content, sort_keys=False), encoding="utf-8")
+    if on_progress is not None:
+        on_progress(total_to_copy, total_to_copy, "Done")
     return data_yaml, len(train_pairs), len(val_pairs)
 
 from axle_counter.studio_api import (  # noqa: E402, F401

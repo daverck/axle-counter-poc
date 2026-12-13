@@ -30,6 +30,7 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
   const [boxCount, setBoxCount] = useState(0);
   const [zoomLabel, setZoomLabel] = useState('1.0x');
   const [splitMode, setSplitMode] = useState<SplitMode>('block');
+  const [splitProgress, setSplitProgress] = useState<{ percent: number; stage: string } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Loading Studio...');
@@ -595,28 +596,41 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
 
   const buildSplit = useCallback(async () => {
     await saveCurrent(false);
-    setLoading(true);
-    setLoadingMsg(`Building ${splitMode} train/val split...`);
+    setSplitProgress({ percent: 0, stage: `Starting ${splitMode} split...` });
     try {
-      const res = await fetch('/api/split', {
+      const startRes = await fetch('/api/split/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dataset: activeDatasetRef.current, split_mode: splitMode }),
       });
-      const data = await res.json();
-      if (data.ok) {
-        onToast(`Split (${splitMode}) built: ${data.train} train / ${data.valid} valid -> data.yaml`);
-        const dsRes = await fetch('/api/datasets');
-        const dsData = await dsRes.json();
-        if (dsData.datasets) {
-          datasetsRef.current = dsData.datasets;
-          setDatasets(dsData.datasets);
+      const startData = await startRes.json();
+      if (!startData.ok || !startData.job_id) {
+        onToast(startData.error || 'Error starting split', '#b91c1c');
+        return;
+      }
+      const jobId: string = startData.job_id;
+      while (true) {
+        const stRes = await fetch(`/api/split/status?job_id=${encodeURIComponent(jobId)}`);
+        const st = await stRes.json();
+        setSplitProgress({ percent: Number(st.percent || 0), stage: st.stage || 'Building split...' });
+        if (st.status === 'done') {
+          onToast(`Split (${splitMode}) built: ${st.train} train / ${st.valid} valid -> data.yaml`);
+          const dsRes = await fetch('/api/datasets');
+          const dsData = await dsRes.json();
+          if (dsData.datasets) {
+            datasetsRef.current = dsData.datasets;
+            setDatasets(dsData.datasets);
+          }
+          break;
         }
-      } else {
-        onToast(data.error || 'Error building split', '#b91c1c');
+        if (st.status === 'error' || !st.ok) {
+          onToast(st.error || 'Error building split', '#b91c1c');
+          break;
+        }
+        await new Promise((r) => window.setTimeout(r, 120));
       }
     } finally {
-      setLoading(false);
+      window.setTimeout(() => setSplitProgress(null), 600);
     }
   }, [onToast, saveCurrent, splitMode]);
 
@@ -1189,9 +1203,22 @@ export function LabelerPage({ onNavigate, onToast, onOpenShortcuts }: LabelerPag
                   <option value="group">group (whole videos)</option>
                 </select>
               </div>
-              <button type="button" className="success full" onClick={() => void buildSplit()}>
-                Build Train/Val Split
+              <button
+                type="button"
+                className="success full"
+                disabled={splitProgress !== null}
+                onClick={() => void buildSplit()}
+              >
+                {splitProgress ? `Building... ${splitProgress.percent.toFixed(0)}%` : 'Build Train/Val Split'}
               </button>
+              {splitProgress && (
+                <div className="split-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(splitProgress.percent)}>
+                  <div className="split-progress-track">
+                    <div className="split-progress-fill" style={{ width: `${splitProgress.percent}%` }} />
+                  </div>
+                  <div className="split-progress-label">{splitProgress.stage}</div>
+                </div>
+              )}
             </div>
           )}
         </aside>

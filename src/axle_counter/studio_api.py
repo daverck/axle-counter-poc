@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import socket
+import threading
+import uuid
 import webbrowser
 from pathlib import Path
 from typing import Any
@@ -498,6 +500,68 @@ def create_studio_app(
             sp.labels_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(skipped_lbl), str(sp.labels_dir / skipped_lbl.name))
         return JSONResponse({"ok": True, "name": name})
+
+    split_jobs: dict[str, dict[str, Any]] = {}
+
+    @app.post("/api/split/start", tags=["Labeler"])
+    def start_split_job(payload: SplitRequest) -> Response:
+        """Start an async train/val split job and return a job_id for progress polling."""
+        ds_name = payload.dataset or initial_dataset
+        req_mode = payload.split_mode or split_mode
+        if ds_name not in datasets:
+            return JSONResponse({"ok": False, "error": "Unknown dataset"}, status_code=400)
+        job_id = uuid.uuid4().hex[:12]
+        job: dict[str, Any] = {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "done": 0,
+            "total": 0,
+            "percent": 0.0,
+            "stage": "Scanning labeled frames...",
+            "split_mode": req_mode,
+        }
+        split_jobs[job_id] = job
+        ds_root = datasets[ds_name].root
+
+        def _run() -> None:
+            def _on_prog(done: int, total: int, stage: str) -> None:
+                job["done"] = done
+                job["total"] = total
+                job["percent"] = round(100.0 * done / total, 1) if total > 0 else 0.0
+                job["stage"] = stage
+
+            try:
+                data_yaml, n_tr, n_va = build_yolo_split(
+                    ds_root,
+                    val_ratio=val_ratio,
+                    class_name=class_name,
+                    split_mode=req_mode,
+                    on_progress=_on_prog,
+                )
+                job.update(
+                    {
+                        "status": "done",
+                        "percent": 100.0,
+                        "stage": "Split ready",
+                        "train": n_tr,
+                        "valid": n_va,
+                        "data_yaml": str(data_yaml),
+                    }
+                )
+            except Exception as exc:
+                job.update({"ok": False, "status": "error", "error": str(exc), "stage": "Failed"})
+
+        threading.Thread(target=_run, name=f"axle-split-{job_id}", daemon=True).start()
+        return JSONResponse({"ok": True, "job_id": job_id})
+
+    @app.get("/api/split/status", tags=["Labeler"])
+    def get_split_status(job_id: str = Query(default="")) -> Response:
+        """Poll progress for an async train/val split job."""
+        job = split_jobs.get(job_id)
+        if not job:
+            return JSONResponse({"ok": False, "error": "Unknown split job"}, status_code=404)
+        return JSONResponse(job)
 
     @app.post("/api/split", tags=["Labeler"])
     def trigger_split(payload: SplitRequest) -> Response:
