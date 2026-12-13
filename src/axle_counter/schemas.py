@@ -198,6 +198,15 @@ class SaveRoiRequest(BaseModel):
     line_x: float = Field(ge=0.0, le=1.0)
 
 
+class SaveGroundTruthRequest(BaseModel):
+    path: str = Field(min_length=1)
+    name: str = Field(default="")
+    expected_axles: int = Field(ge=0)
+    expected_direction: Direction = Field(default="L->R")
+    roi: SaveRoiRequest | None = None
+    enabled: bool = True
+
+
 class HealthApiResponse(BaseModel):
     exists: bool
     heartbeat: dict[str, Any] | None = None

@@ -18,6 +18,15 @@ interface PixelRoi {
   y2: number;
 }
 
+interface GroundTruthEntry {
+  name?: string;
+  path: string;
+  expected_axles: number | null;
+  expected_direction: 'L->R' | 'R->L' | 'UNKNOWN' | null;
+  enabled?: boolean;
+  roi?: RoiNormalized;
+}
+
 const DEFAULT_META: RoiMeta = {
   width: 1280,
   height: 720,
@@ -70,6 +79,15 @@ export function RoiPickerPage({
   const [loading, setLoading] = useState(true);
   const [loadingMsg, setLoadingMsg] = useState('Loading ROI Picker...');
   const [coordsText, setCoordsText] = useState('');
+
+  // Ground-Truth Counter state
+  const [toolTab, setToolTab] = useState<'roi' | 'gt'>('roi');
+  const [gtByPath, setGtByPath] = useState<Record<string, GroundTruthEntry>>({});
+  const [gtAxles, setGtAxles] = useState<number>(0);
+  const [gtDirection, setGtDirection] = useState<'L->R' | 'R->L'>('L->R');
+  const [playbackRate, setPlaybackRate] = useState<number>(0.5);
+  const [lineXFrac, setLineXFrac] = useState<number>(0.5);
+  const gtVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Mutable drawing refs so pointer dragging runs at 60fps without React re-renders
   const metaRef = useRef<RoiMeta>(DEFAULT_META);
@@ -165,6 +183,7 @@ export function RoiPickerPage({
     }
 
     const nr = normalizedRoi();
+    setLineXFrac(nr.line_x);
     setCoordsText(`y_min=${nr.y_min}, y_max=${nr.y_max}, line_x=${nr.line_x} (±${hpx}px)  --roi-y ${nr.y_min},${nr.y_max}`);
   }, [normalizedRoi]);
 
@@ -229,17 +248,33 @@ export function RoiPickerPage({
     [loadFrame, onToast, studioMode],
   );
 
+  const syncGtFormForClip = useCallback((clipPath: string, map: Record<string, GroundTruthEntry>) => {
+    const entry = map[clipPath];
+    if (entry) {
+      setGtAxles(entry.expected_axles ?? 0);
+      setGtDirection(entry.expected_direction === 'R->L' ? 'R->L' : 'L->R');
+    } else {
+      setGtAxles(0);
+      setGtDirection('L->R');
+    }
+  }, []);
+
   useEffect(() => {
     document.title = 'Axle Counter Studio — ROI Picker';
     void (async () => {
       if (studioMode) {
         try {
-          const res = await fetch('/api/roi/clips');
-          const data = await res.json();
-          const list: string[] = data.clips || [];
+          const [clipsRes, gtRes] = await Promise.all([fetch('/api/roi/clips'), fetch('/api/ground-truth')]);
+          const clipsData = await clipsRes.json();
+          const gtData = await gtRes.json();
+          const byPath: Record<string, GroundTruthEntry> = gtData.by_path || {};
+          setGtByPath(byPath);
+
+          const list: string[] = clipsData.clips || [];
           setClips(list);
           const first = list[0] || '';
           setSelectedVideo(first);
+          syncGtFormForClip(first, byPath);
           await loadVideoMeta(first);
         } catch {
           setLoading(false);
@@ -250,6 +285,34 @@ export function RoiPickerPage({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studioMode]);
+
+  useEffect(() => {
+    if (gtVideoRef.current) {
+      gtVideoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, selectedVideo, toolTab]);
+
+  const saveGroundTruth = useCallback(async () => {
+    if (!selectedVideo) return;
+    const res = await fetch('/api/ground-truth/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: selectedVideo,
+        expected_axles: gtAxles,
+        expected_direction: gtDirection,
+        roi: normalizedRoi(),
+        enabled: true,
+      }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setGtByPath((prev) => ({ ...prev, [selectedVideo]: data.entry }));
+      onToast(`Saved ground truth (${gtAxles} axles, ${gtDirection}) to ${data.manifest}`);
+    } else {
+      onToast(data.error || 'Failed to save ground truth', '#b91c1c');
+    }
+  }, [gtAxles, gtDirection, normalizedRoi, onToast, selectedVideo]);
 
   const saveRoi = useCallback(async () => {
     const payload = normalizedRoi();
@@ -265,7 +328,29 @@ export function RoiPickerPage({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'SELECT') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'SELECT' || tag === 'INPUT') return;
+      if (toolTab === 'gt') {
+        if (e.code === 'Space' || e.key === '+') {
+          e.preventDefault();
+          setGtAxles((c) => c + 1);
+        } else if (e.key === 'Backspace' || e.key === '-') {
+          e.preventDefault();
+          setGtAxles((c) => Math.max(0, c - 1));
+        } else if (e.key === '0') {
+          setGtAxles(0);
+        } else if (e.key === 'k' || e.key === 'K') {
+          const vid = gtVideoRef.current;
+          if (vid) {
+            if (vid.paused) void vid.play();
+            else vid.pause();
+          }
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          void saveGroundTruth();
+        }
+        return;
+      }
       if (e.key === 'n' || e.key === 'N' || e.key === 'ArrowRight') {
         loadFrame(frameIdx + 15);
       } else if (e.key === 'p' || e.key === 'P' || e.key === 'ArrowLeft') {
@@ -276,7 +361,7 @@ export function RoiPickerPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [frameIdx, loadFrame, saveRoi]);
+  }, [frameIdx, loadFrame, saveGroundTruth, saveRoi, toolTab]);
 
   useEffect(() => {
     const onMouseUp = (e: MouseEvent) => {
@@ -388,60 +473,145 @@ export function RoiPickerPage({
         fieldMode={fieldMode}
         onOpenShortcuts={onOpenShortcuts}
         rightSlot={
-          <>
-            <button
-              type="button"
-              className={lineMode ? 'primary' : ''}
-              onClick={() => setLineMode((v) => !v)}
-            >
-              {lineMode ? 'Mode: Click Counting Line' : 'Mode: Draw ROI'}
+          toolTab === 'gt' ? (
+            <button type="button" className="success" onClick={() => void saveGroundTruth()}>
+              Save to ground_truth_clips.yaml
             </button>
-            <button type="button" className="success" onClick={() => void saveRoi()}>
-              Save to config.yaml
-            </button>
-          </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={lineMode ? 'primary' : ''}
+                onClick={() => setLineMode((v) => !v)}
+              >
+                {lineMode ? 'Mode: Click Counting Line' : 'Mode: Draw ROI'}
+              </button>
+              <button type="button" className="success" onClick={() => void saveRoi()}>
+                Save to config.yaml
+              </button>
+            </>
+          )
         }
       />
 
       <div className="subbar">
         {studioMode && (
-          <div className="group">
-            <label htmlFor="clipSelect">Clip</label>
-            <select
-              id="clipSelect"
-              value={selectedVideo}
-              onChange={(e) => {
-                const v = e.target.value;
-                setSelectedVideo(v);
-                void loadVideoMeta(v);
-              }}
-              style={{ maxWidth: 280 }}
-            >
-              {clips.map((c) => (
-                <option key={c} value={c}>
-                  {c.replace('output/clips/', '')}
-                </option>
-              ))}
-            </select>
-          </div>
+          <>
+            <div className="toggle-group" role="group" aria-label="ROI Picker Mode">
+              <button
+                type="button"
+                className={`toggle-btn${toolTab === 'roi' ? ' active' : ''}`}
+                aria-pressed={toolTab === 'roi'}
+                onClick={() => setToolTab('roi')}
+              >
+                {toolTab === 'roi' && <span className="toggle-check">✓</span>}
+                Calibrate ROI
+              </button>
+              <button
+                type="button"
+                className={`toggle-btn${toolTab === 'gt' ? ' active' : ''}`}
+                aria-pressed={toolTab === 'gt'}
+                onClick={() => setToolTab('gt')}
+              >
+                {toolTab === 'gt' && <span className="toggle-check">✓</span>}
+                Count Ground Truth
+              </button>
+            </div>
+            <div className="group">
+              <label htmlFor="clipSelect">Clip</label>
+              <select
+                id="clipSelect"
+                value={selectedVideo}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setSelectedVideo(v);
+                  syncGtFormForClip(v, gtByPath);
+                  void loadVideoMeta(v);
+                }}
+                style={{ maxWidth: 290 }}
+              >
+                {clips.map((c) => {
+                  const gt = gtByPath[c];
+                  const prefix = gt?.enabled && gt.expected_axles !== null ? `✓ [${gt.expected_axles}] ` : '';
+                  return (
+                    <option key={c} value={c}>
+                      {prefix}
+                      {c.replace('output/clips/', '')}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </>
         )}
-        <button type="button" onClick={() => loadFrame(frameIdx - 15)}>
-          ← -15 (P)
-        </button>
-        <input
-          aria-label="Video frame"
-          type="range"
-          min={0}
-          max={Math.max(0, meta.total_frames - 1)}
-          value={frameIdx}
-          onChange={(e) => loadFrame(parseInt(e.target.value, 10) || 0)}
-        />
-        <button type="button" onClick={() => loadFrame(frameIdx + 15)}>
-          +15 (N) →
-        </button>
-        <span className="stat-pill">
-          Frame {frameIdx} / {Math.max(0, meta.total_frames - 1)}
-        </span>
+
+        {toolTab === 'roi' ? (
+          <>
+            <button type="button" onClick={() => loadFrame(frameIdx - 15)}>
+              ← -15 (P)
+            </button>
+            <input
+              aria-label="Video frame"
+              type="range"
+              min={0}
+              max={Math.max(0, meta.total_frames - 1)}
+              value={frameIdx}
+              onChange={(e) => loadFrame(parseInt(e.target.value, 10) || 0)}
+            />
+            <button type="button" onClick={() => loadFrame(frameIdx + 15)}>
+              +15 (N) →
+            </button>
+            <span className="stat-pill">
+              Frame {frameIdx} / {Math.max(0, meta.total_frames - 1)}
+            </span>
+          </>
+        ) : (
+          <>
+            <div className="toggle-group" role="group" aria-label="Playback Speed">
+              {[0.25, 0.5, 1].map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  className={`toggle-btn${playbackRate === spd ? ' active' : ''}`}
+                  aria-pressed={playbackRate === spd}
+                  onClick={() => setPlaybackRate(spd)}
+                >
+                  {spd}×
+                </button>
+              ))}
+            </div>
+            <button type="button" className="primary" onClick={() => setGtAxles((c) => c + 1)}>
+              +1 Axle (Space)
+            </button>
+            <button type="button" onClick={() => setGtAxles((c) => Math.max(0, c - 1))}>
+              -1
+            </button>
+            <button type="button" onClick={() => setGtAxles(0)}>
+              Reset
+            </button>
+            <span className="gt-count-pill" aria-live="polite">
+              Axles: {gtAxles}
+            </span>
+            <div className="toggle-group" role="group" aria-label="Train Direction">
+              <button
+                type="button"
+                className={`toggle-btn${gtDirection === 'L->R' ? ' active' : ''}`}
+                aria-pressed={gtDirection === 'L->R'}
+                onClick={() => setGtDirection('L->R')}
+              >
+                L → R
+              </button>
+              <button
+                type="button"
+                className={`toggle-btn${gtDirection === 'R->L' ? ' active' : ''}`}
+                aria-pressed={gtDirection === 'R->L'}
+                onClick={() => setGtDirection('R->L')}
+              >
+                R → L
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       <details className="info-banner" open>
@@ -473,22 +643,47 @@ export function RoiPickerPage({
       </details>
 
       <main className="roi-stage">
-        <canvas
-          ref={canvasRef}
-          width={1280}
-          height={720}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onContextMenu={handleContextMenu}
-        />
-        <LoadingOverlay visible={loading} message={loadingMsg} />
+        {toolTab === 'gt' && selectedVideo ? (
+          <div className="gt-video-wrap">
+            <video
+              ref={gtVideoRef}
+              key={selectedVideo}
+              src={`/video?path=${encodeURIComponent(selectedVideo)}`}
+              controls
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                e.currentTarget.playbackRate = playbackRate;
+              }}
+            />
+            <div className="gt-line-overlay" style={{ left: `${(lineXFrac * 100).toFixed(2)}%` }} />
+          </div>
+        ) : (
+          <>
+            <canvas
+              ref={canvasRef}
+              width={1280}
+              height={720}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onContextMenu={handleContextMenu}
+            />
+            <LoadingOverlay visible={loading} message={loadingMsg} />
+          </>
+        )}
       </main>
 
       <footer className="studio-footer">
-        <div>
-          <b>Drag white handles:</b> Resize ROI edges &nbsp;|&nbsp; <b>Drag yellow line (or Right-Click):</b> Move
-          counting line &nbsp;|&nbsp; <b>Drag empty:</b> New ROI &nbsp;|&nbsp; <b>P / N:</b> Step frame
-        </div>
+        {toolTab === 'gt' ? (
+          <div>
+            <b>K:</b> Play / Pause &nbsp;|&nbsp; <b>Space / +:</b> +1 Axle &nbsp;|&nbsp; <b>Backspace / -:</b> -1
+            &nbsp;|&nbsp; <b>0:</b> Reset &nbsp;|&nbsp; <b>Enter:</b> Save to ground_truth_clips.yaml
+          </div>
+        ) : (
+          <div>
+            <b>Drag white handles:</b> Resize ROI edges &nbsp;|&nbsp; <b>Drag yellow line (or Right-Click):</b> Move
+            counting line &nbsp;|&nbsp; <b>Drag empty:</b> New ROI &nbsp;|&nbsp; <b>P / N:</b> Step frame
+          </div>
+        )}
         <div>
           <code>{coordsText}</code>
         </div>

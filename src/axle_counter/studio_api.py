@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from axle_counter.compare import compare_csvs
 from axle_counter.schemas import (
     HealthApiResponse,
+    SaveGroundTruthRequest,
     SaveLabelsRequest,
     SaveRoiRequest,
     SkipRequest,
@@ -336,6 +337,57 @@ def create_studio_app(
         raw["roi"] = result
         cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
         return {"ok": True, "config_path": str(cfg_p), "roi": result}
+
+    @app.get("/api/ground-truth", tags=["ROI Picker"])
+    def get_ground_truth() -> dict[str, Any]:
+        """Return entries from ground_truth_clips.yaml indexed by clip path."""
+        gt_path = Path("ground_truth_clips.yaml")
+        if not gt_path.exists():
+            return {"manifest": str(gt_path), "clips": [], "by_path": {}}
+        raw = yaml.safe_load(gt_path.read_text(encoding="utf-8")) or {}
+        clips = raw.get("clips") or []
+        by_path = {str(c.get("path", "")).replace("\\", "/"): c for c in clips if isinstance(c, dict) and c.get("path")}
+        return {"manifest": str(gt_path), "clips": clips, "by_path": by_path}
+
+    @app.post("/api/ground-truth/save", tags=["ROI Picker"])
+    def save_ground_truth(payload: SaveGroundTruthRequest) -> dict[str, Any]:
+        """Upsert a hand-counted clip entry (axles, direction, ROI) into ground_truth_clips.yaml."""
+        gt_path = Path("ground_truth_clips.yaml")
+        raw = yaml.safe_load(gt_path.read_text(encoding="utf-8")) if gt_path.exists() else {}
+        raw = raw or {}
+        clips: list[dict[str, Any]] = list(raw.get("clips") or [])
+        norm_path = payload.path.replace("\\", "/")
+        clip_name = payload.name.strip() or Path(norm_path).stem
+
+        entry: dict[str, Any] = {
+            "name": clip_name,
+            "path": norm_path,
+            "expected_axles": int(payload.expected_axles),
+            "expected_direction": payload.expected_direction,
+            "enabled": bool(payload.enabled),
+        }
+        if payload.roi is not None:
+            entry["roi"] = {
+                "x_min": round(payload.roi.x_min, 4),
+                "x_max": round(payload.roi.x_max, 4),
+                "y_min": round(payload.roi.y_min, 4),
+                "y_max": round(payload.roi.y_max, 4),
+                "line_x": round(payload.roi.line_x, 4),
+            }
+
+        replaced = False
+        for i, existing in enumerate(clips):
+            if isinstance(existing, dict) and str(existing.get("path", "")).replace("\\", "/") == norm_path:
+                entry["name"] = str(existing.get("name") or clip_name)
+                clips[i] = entry
+                replaced = True
+                break
+        if not replaced:
+            clips.append(entry)
+
+        raw["clips"] = clips
+        gt_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        return {"ok": True, "manifest": str(gt_path), "entry": entry}
 
     # --- Labeler Endpoints ---
 

@@ -866,3 +866,46 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Slow-Motion Ground-Truth Video Counter */
+.gt-video-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #000;
+}
+
+.gt-video-wrap video {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 260px);
+  background: #000;
+}
+
+.gt-line-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 38px;
+  width: 2px;
+  background: rgba(250, 204, 21, 0.85);
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.7);
+  pointer-events: none;
+}
+
+.gt-count-pill {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.4);
+  padding: 5px 12px;
+  border-radius: 999px;
+  min-width: 96px;
+  text-align: center;
+}

@@ -1161,6 +1161,46 @@ def test_studio_fastapi_serves_openapi_and_swagger_docs(tmp_path: Path) -> None:
         thread.join(timeout=3)
 
 
+def test_studio_ground_truth_save_and_read_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    monkeypatch.chdir(tmp_path)
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(tmp_path / "no_ds", port=0, field_mode=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        body = json.dumps(
+            {
+                "path": "output/clips/youtube/yt_04_5riaYNKJtu8.mp4",
+                "expected_axles": 16,
+                "expected_direction": "L->R",
+                "roi": {"x_min": 0.05, "x_max": 0.95, "y_min": 0.4, "y_max": 0.75, "line_x": 0.5},
+                "enabled": True,
+            }
+        ).encode("utf-8")
+        req = Request(f"{base}/api/ground-truth/save", data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req) as r:
+            saved = json.loads(r.read().decode("utf-8"))
+        assert saved["ok"] is True
+        assert saved["entry"]["expected_axles"] == 16
+
+        with opener.open(f"{base}/api/ground-truth") as r:
+            gt = json.loads(r.read().decode("utf-8"))
+        entry = gt["by_path"]["output/clips/youtube/yt_04_5riaYNKJtu8.mp4"]
+        assert entry["expected_axles"] == 16
+        assert entry["expected_direction"] == "L->R"
+        assert entry["enabled"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 
 
 
