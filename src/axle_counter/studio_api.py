@@ -94,10 +94,15 @@ class UvicornServerAdapter:
         if threading.current_thread() is not threading.main_thread():
             # Disable uvicorn's own signal handlers only when run inside worker threads (e.g. pytest)
             self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-        if sys.platform == "win32" and hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
-            # Avoid noisy ProactorEventLoop WinError 10054 tracebacks when browsers abort HTTP 206 video ranges
-            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-        self._server.run(sockets=[self._sock])
+        if sys.platform == "win32":
+            # Python 3.13 + uvicorn ignores set_event_loop_policy(); pass loop_factory=SelectorEventLoop
+            # directly so browser-aborted HTTP 206 video ranges don't spam Proactor WinError 10054.
+            asyncio.run(
+                self._server.serve(sockets=[self._sock]),
+                loop_factory=asyncio.SelectorEventLoop,
+            )
+        else:
+            self._server.run(sockets=[self._sock])
 
     def shutdown(self) -> None:
         self._server.should_exit = True
