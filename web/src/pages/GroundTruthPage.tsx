@@ -182,18 +182,39 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
           </select>
         </div>
 
-        <div className="toggle-group" role="group" aria-label="Playback Speed">
-          {[0.1, 0.25, 0.5, 0.75, 1, 1.5, 2].map((spd) => (
-            <button
-              key={spd}
-              type="button"
-              className={`toggle-btn${playbackRate === spd ? ' active' : ''}`}
-              aria-pressed={playbackRate === spd}
-              onClick={() => setPlaybackRate(spd)}
-            >
-              {spd}×
-            </button>
-          ))}
+        <div className="gt-stepper" role="group" aria-label="Playback Speed">
+          <label htmlFor="gtSpeedInput" className="gt-stepper-lbl">
+            Speed
+          </label>
+          <input
+            id="gtSpeedInput"
+            type="number"
+            min={0.1}
+            max={4}
+            step={0.05}
+            value={playbackRate}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value);
+              if (!Number.isNaN(v)) {
+                setPlaybackRate(Math.max(0.1, Math.min(4, v)));
+              }
+            }}
+            aria-label="Playback speed multiplier"
+          />
+          <span className="gt-stepper-lbl">×</span>
+          <div className="toggle-group" role="group" aria-label="Speed Presets">
+            {[0.25, 0.5, 1, 2].map((spd) => (
+              <button
+                key={spd}
+                type="button"
+                className={`toggle-btn${playbackRate === spd ? ' active' : ''}`}
+                aria-pressed={playbackRate === spd}
+                onClick={() => setPlaybackRate(spd)}
+              >
+                {spd}×
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="gt-stepper" role="group" aria-label="Axle counter">
