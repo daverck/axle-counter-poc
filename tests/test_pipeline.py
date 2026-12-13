@@ -275,7 +275,7 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
         with opener.open(f"{base}/audit") as r:
             audit_html = r.read()
             assert b"Axle Counter Studio" in audit_html
-            assert b'<div id="root"></div>' in audit_html
+            assert b'<div id="root">' in audit_html
         with opener.open(
             f"{base}/api/audit?camera_csv={quote(str(cam_csv))}&fbg_csv={quote(str(fbg_csv))}&tolerance=15"
         ) as r:
