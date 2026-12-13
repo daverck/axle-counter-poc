@@ -96,13 +96,19 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
       if (tag === 'SELECT' || tag === 'INPUT') return;
       if (e.code === 'Space' || e.key === '+') {
         e.preventDefault();
+        e.stopPropagation();
+        if (document.activeElement instanceof HTMLVideoElement) {
+          document.activeElement.blur();
+        }
         setGtAxles((c) => c + 1);
       } else if (e.key === 'Backspace' || e.key === '-') {
         e.preventDefault();
+        e.stopPropagation();
         setGtAxles((c) => Math.max(0, c - 1));
       } else if (e.key === '0') {
         setGtAxles(0);
       } else if (e.key === 'k' || e.key === 'K') {
+        e.preventDefault();
         const vid = videoRef.current;
         if (vid) {
           if (vid.paused) void vid.play();
@@ -113,8 +119,21 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
         void saveGroundTruth();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onKeyUp = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'SELECT' || tag === 'INPUT') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    // Capture phase ensures Space never triggers native <video> play/pause even when video is focused
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
   }, [saveGroundTruth]);
 
   const countedTotal = Object.values(gtByPath).filter((e) => e.enabled && e.expected_axles !== null).length;
@@ -164,7 +183,7 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
         </div>
 
         <div className="toggle-group" role="group" aria-label="Playback Speed">
-          {[0.25, 0.5, 1].map((spd) => (
+          {[0.1, 0.25, 0.5, 0.75, 1, 1.5, 2].map((spd) => (
             <button
               key={spd}
               type="button"
@@ -267,6 +286,9 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
               preload="metadata"
               onLoadedMetadata={(e) => {
                 e.currentTarget.playbackRate = playbackRate;
+              }}
+              onPlay={(e) => {
+                e.currentTarget.blur();
               }}
             />
             <div className="gt-line-overlay" style={{ left: `${(lineXFrac * 100).toFixed(2)}%` }} />

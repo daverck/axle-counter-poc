@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
+import shutil
 import socket
+import subprocess
 import sys
 import threading
 import uuid
@@ -31,6 +33,71 @@ from axle_counter.schemas import (
 )
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+_WEB_SAFE_FOURCCS = {"avc1", "h264", "H264", "X264", "vp80", "VP80", "vp90", "VP90", "av01"}
+_TRANSCODE_LOCK = threading.Lock()
+
+
+def _video_fourcc(vpath: Path) -> str:
+    cap = cv2.VideoCapture(str(vpath))
+    try:
+        fc = int(cap.get(cv2.CAP_PROP_FOURCC))
+    finally:
+        cap.release()
+    return "".join(chr((fc >> (8 * i)) & 0xFF) for i in range(4))
+
+
+def _ensure_web_playable(vpath: Path) -> Path:
+    """Return a browser-playable H.264 MP4 path (transcoding OpenCV FMP4/mp4v clips once into cache)."""
+    if _video_fourcc(vpath) in _WEB_SAFE_FOURCCS:
+        return vpath
+
+    ffmpeg_exe = shutil.which("ffmpeg")
+    if not ffmpeg_exe:
+        try:
+            import imageio_ffmpeg
+
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return vpath
+
+    cache_dir = Path("output/.web_cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    mtime_tag = int(vpath.stat().st_mtime)
+    cached = cache_dir / f"{vpath.stem}_{mtime_tag}_h264.mp4"
+    if cached.exists() and cached.stat().st_size > 0:
+        return cached
+
+    with _TRANSCODE_LOCK:
+        if cached.exists() and cached.stat().st_size > 0:
+            return cached
+        tmp_out = cached.with_suffix(".tmp.mp4")
+        proc = subprocess.run(
+            [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                str(vpath),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                "-an",
+                str(tmp_out),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and tmp_out.exists() and tmp_out.stat().st_size > 0:
+            tmp_out.replace(cached)
+            return cached
+        tmp_out.unlink(missing_ok=True)
+    return vpath
 
 
 def _render_spa_html(standalone_roi: bool = False, field_mode: bool = False) -> Response:
@@ -272,11 +339,12 @@ def create_studio_app(
 
     @app.get("/video", tags=["Field & Audit"])
     def stream_video(path: str = Query(default="")) -> FileResponse:
-        """Stream an audit MP4 video clip with HTTP 206 byte-range seeking."""
+        """Stream an audit/ground-truth MP4 clip (auto-transcoding non-H.264 OpenCV clips for browser playback)."""
         vpath = Path(path).resolve()
         if not vpath.exists() or vpath.suffix.lower() not in (".mp4", ".webm", ".avi"):
             raise HTTPException(status_code=404, detail="Video clip not found")
-        return FileResponse(path=str(vpath), media_type="video/mp4")
+        playable = _ensure_web_playable(vpath)
+        return FileResponse(path=str(playable), media_type="video/mp4")
 
     # --- ROI Picker Endpoints ---
 
