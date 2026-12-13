@@ -21,6 +21,7 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
 
   const [heartbeat, setHeartbeat] = useState<HeartbeatData | null>(null);
   const [heartbeatChecked, setHeartbeatChecked] = useState(false);
+  const [liveHealth, setLiveHealth] = useState(true);
 
   const [playingClip, setPlayingClip] = useState<{ path: string; label: string; src: string } | null>(null);
   const playerRef = useRef<HTMLDivElement | null>(null);
@@ -71,6 +72,14 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
     // Only auto-run on initial mount; user clicks "Run Cross-Check" for updated paths.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!liveHealth) return;
+    const id = window.setInterval(() => {
+      void loadHealth();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [liveHealth, loadHealth]);
 
   const visibleRows = activeFilter === 'issues' ? rows.filter((r) => r.status !== 'MATCH') : rows;
 
@@ -246,6 +255,17 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
               Updated: {heartbeat.updated_utc}
             </span>
           )}
+          <button
+            type="button"
+            className={`live-btn${liveHealth ? ' on' : ''}`}
+            style={heartbeat?.updated_utc ? undefined : { marginLeft: 'auto' }}
+            aria-pressed={liveHealth}
+            onClick={() => setLiveHealth((v) => !v)}
+            title="Auto-refresh field daemon health every 5 seconds"
+          >
+            <span className="live-dot" aria-hidden="true" />
+            {liveHealth ? 'Live (5s)' : 'Live: Off'}
+          </button>
         </div>
 
         {errorMsg && (
@@ -320,6 +340,7 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
               <th>Timestamp (UTC)</th>
               <th>Camera Axles</th>
               <th>FBG Axles</th>
+              <th>Δ (Cam − FBG)</th>
               <th>dt (s)</th>
               <th>Audit Video</th>
             </tr>
@@ -327,13 +348,15 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
           <tbody>
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={6} style={{ textAlign: 'center', color: '#9aa7b8' }}>
+                <td colSpan={7} style={{ textAlign: 'center', color: '#9aa7b8' }}>
                   No events to display.
                 </td>
               </tr>
             ) : (
               visibleRows.map((r, i) => {
                 const clip = r.debug_video_path || r.clip_path || '';
+                const delta =
+                  r.camera_axles !== null && r.fbg_axles !== null ? r.camera_axles - r.fbg_axles : null;
                 return (
                   <tr key={`${r.timestamp_utc}-${i}`}>
                     <td>
@@ -342,6 +365,15 @@ export function AuditReportPage({ onNavigate, fieldMode = false, onOpenShortcuts
                     <td>{r.timestamp_utc}</td>
                     <td>{r.camera_axles !== null ? r.camera_axles : '-'}</td>
                     <td>{r.fbg_axles !== null ? r.fbg_axles : '-'}</td>
+                    <td>
+                      {delta === null ? (
+                        <span style={{ color: '#9aa7b8' }}>-</span>
+                      ) : delta === 0 ? (
+                        <span style={{ color: '#86efac', fontWeight: 600 }}>0</span>
+                      ) : (
+                        <span className="pill p-err">{delta > 0 ? `+${delta}` : String(delta)}</span>
+                      )}
+                    </td>
                     <td>
                       {r.time_diff_seconds !== null
                         ? `${r.time_diff_seconds >= 0 ? '+' : ''}${r.time_diff_seconds.toFixed(2)}`
