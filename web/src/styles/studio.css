@@ -909,3 +909,29 @@ kbd {
   min-width: 96px;
   text-align: center;
 }
+
+.gt-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px 5px;
+}
+
+.gt-stepper-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  padding-left: 2px;
+}
+
+.gt-stepper input[type='number'] {
+  width: 64px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 14px;
+  color: #fde047;
+  padding: 4px 6px;
+}

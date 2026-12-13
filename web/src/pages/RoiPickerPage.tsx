@@ -580,18 +580,43 @@ export function RoiPickerPage({
                 </button>
               ))}
             </div>
-            <button type="button" className="primary" onClick={() => setGtAxles((c) => c + 1)}>
-              +1 Axle (Space)
-            </button>
-            <button type="button" onClick={() => setGtAxles((c) => Math.max(0, c - 1))}>
-              -1
-            </button>
+            <div className="gt-stepper" role="group" aria-label="Axle counter">
+              <button
+                type="button"
+                aria-label="Decrease axle count"
+                title="Decrease (-1 / Backspace)"
+                onClick={() => setGtAxles((c) => Math.max(0, c - 1))}
+              >
+                −
+              </button>
+              <label htmlFor="gtAxlesInput" className="gt-stepper-lbl">
+                Axles
+              </label>
+              <input
+                id="gtAxlesInput"
+                type="number"
+                min={0}
+                max={999}
+                value={gtAxles}
+                onChange={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  setGtAxles(Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
+                }}
+                aria-label="Expected axle count"
+              />
+              <button
+                type="button"
+                className="primary"
+                aria-label="Increase axle count"
+                title="Increase (+1 / Space)"
+                onClick={() => setGtAxles((c) => c + 1)}
+              >
+                +1 (Space)
+              </button>
+            </div>
             <button type="button" onClick={() => setGtAxles(0)}>
               Reset
             </button>
-            <span className="gt-count-pill" aria-live="polite">
-              Axles: {gtAxles}
-            </span>
             <div className="toggle-group" role="group" aria-label="Train Direction">
               <button
                 type="button"
