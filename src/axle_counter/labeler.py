@@ -31,7 +31,7 @@ def _serve_spa_index(
 ) -> None:
     index_path = _STATIC_DIR / "index.html"
     if not index_path.exists():
-        msg = b"Studio frontend not built. Run: cd web && npm install && npm run build"
+        msg = b"Studio frontend not built. Run: cd web && pnpm install && pnpm build"
         handler.send_response(503)
         handler.send_header("Content-Type", "text/plain; charset=utf-8")
         handler.send_header("Content-Length", str(len(msg)))

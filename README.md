@@ -11,7 +11,7 @@ Low-cost, non-intrusive camera-based train axle counter designed as an auditable
    - Writes an annotated audit video (`output/debug/debug_*.mp4` with `#ID` wheel overlays & hysteresis band) and appends results to `output/camera_passages.csv`.
 3. **Unattended Field Daemon + MQTT Telemetry (`watch.py`, `mqtt_client.py`)** — Combines continuous recording, background axle counting, >85% disk-space pruning, `output/watch_heartbeat.json`, and optional **resilient MQTT publishing** (`paho-mqtt`, QoS 1, Last Will & Testament, TLS, env-var auth, and a crash-safe SQLite store-and-forward outbox in `output/mqtt_outbox.db`).
 4. **FBG Cross-Check Comparator (`compare.py`)** — Aligns `camera_passages.csv` against Alstom's `fbg_passages.csv` within a configurable time tolerance and flags any count mismatches with direct links to the audit clips.
-5. **3-Tab React Studio (`web/` → `src/axle_counter/static/`, served by `labeler.py`)** — Unified browser UI (`http://127.0.0.1:8765/`) with **Labeler** (`/`), **ROI Picker** (`/roi`), and **Audit Report + Live Field Health Bar** (`/audit`). Pre-built into `src/axle_counter/static/` so the Raspberry Pi needs **zero** Node.js or npm at runtime.
+5. **3-Tab React Studio (`web/` → `src/axle_counter/static/`, served by `labeler.py`)** — Unified browser UI (`http://127.0.0.1:8765/`) with **Labeler** (`/`), **ROI Picker** (`/roi`), and **Audit Report + Live Field Health Bar** (`/audit`). Pre-built into `src/axle_counter/static/` so the Raspberry Pi needs **zero** Node.js or pnpm at runtime.
 
 ## Prerequisites & Setup
 
@@ -38,10 +38,10 @@ uv run ruff check src/ tests/
 
 # 4. Frontend development / rebuild (only needed when editing web/)
 cd web
-npm install
-npm run lint
-npm run build   # outputs to src/axle_counter/static/
-npm run dev     # optional hot-reload dev server proxied to :8765
+pnpm install
+pnpm lint
+pnpm build   # outputs to src/axle_counter/static/
+pnpm dev     # optional hot-reload dev server proxied to :8765
 ```
 
 ## CLI Commands

@@ -21,7 +21,7 @@ This repository (`axle-counter-poc`) is a **6-week Alstom internship POC** (Jan 
    - `compare.py` matches `camera_passages.csv` vs. Alstom's `fbg_passages.csv` within `tolerance_seconds`.
    - `eval.py` benchmarks model/tracker accuracy against `ground_truth_clips.yaml` (`axle-counter eval`).
 5. **3-Tab React Studio (`web/` → `src/axle_counter/static/`, served by `src/axle_counter/labeler.py`):**
-   - Built with **React 19 + Vite + TypeScript + lightweight CSS** (`npm run build` outputs to `src/axle_counter/static/` so Python serves pre-built static assets with zero Node.js needed on Raspberry Pi).
+   - Built with **React 19 + Vite + TypeScript + lightweight CSS** (`pnpm build` outputs to `src/axle_counter/static/` so Python serves pre-built static assets with zero Node.js needed on Raspberry Pi).
    - `uv run axle-counter studio` (`http://127.0.0.1:8765/`) serves **Labeler** (`/`), **ROI Picker** (`/roi`), and **Audit Report + Live Field Health Bar** (`/audit`). Standalone `axle-counter roi-picker <clip>` also serves the same React bundle on port `8766`.
    - **Note:** OpenCV `cv2.imshow` HighGUI did not open visibly on the user's Windows setup; keep all interactive tools browser-based. Do **not** re-add the removed `label` CLI alias or CLI `--html` export (user explicitly prefers `studio` and web-only `/audit`).
    - Audited with Chrome DevTools Lighthouse: **100 / 100 / 100 / 100** across all 3 views.
@@ -41,7 +41,7 @@ This repository (`axle-counter-poc`) is a **6-week Alstom internship POC** (Jan 
 
 ## Environment, Tooling & Windows Quirks
 - **Package manager & Python lint:** `uv` (`uv run pytest -v`, `uv run ruff check src/ tests/`, `uv run axle-counter ...`).
-- **Frontend build & lint:** Node 24+ in `web/` (`npm run lint`, `npm run build`). Always rebuild `src/axle_counter/static/` when editing `web/src/`.
+- **Frontend build & lint:** Node 24+ & `pnpm` in `web/` (`pnpm lint`, `pnpm build`). Always rebuild `src/axle_counter/static/` when editing `web/src/`.
 - **PyTorch / GTX 1080 (`pyproject.toml`):** Pinned to `torch>=2.6.0,<2.7.0` (`cu124` index) because **GTX 1080 is Pascal (`sm_61`)**, which newer CUDA 12.8+ PyTorch wheels dropped.
 - **Hugging Face dataset sync (private repo):** `serckdavid/axle-counter-eu-trains` (`raw_images/`, `raw_labels/`, `prelabeled.json`, `SOURCES.md`, `models/eu_wheel_v2.pt`). Always use `uv run --no-project --with huggingface_hub` and `$env:HF_HUB_DISABLE_XET = '1'` on Windows.
 - **YouTube downloads (`yt-dlp`):** Use `uv run --no-project --with yt-dlp --with imageio-ffmpeg`, direct HTTPS H.264 (`avc1`) streams + local `ffmpeg` trim (avoid HLS `m3u8`).
