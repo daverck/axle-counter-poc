@@ -100,6 +100,23 @@ def _ensure_web_playable(vpath: Path) -> Path:
     return vpath
 
 
+def _resolve_within_roots(raw_path: str, allowed_roots: list[Path]) -> Path | None:
+    """Resolve raw_path and ensure it lies strictly inside one of allowed_roots (blocks path traversal)."""
+    if not raw_path or not raw_path.strip():
+        return None
+    try:
+        candidate = Path(raw_path).resolve()
+    except OSError:
+        return None
+    for root in allowed_roots:
+        try:
+            candidate.relative_to(root.resolve())
+            return candidate
+        except ValueError:
+            continue
+    return None
+
+
 def _render_spa_html(standalone_roi: bool = False, field_mode: bool = False) -> Response:
     index_path = _STATIC_DIR / "index.html"
     if not index_path.exists():
@@ -197,10 +214,9 @@ def create_studio_app(
     class_name: str = "train_wheel",
     split_mode: str = "random",
     field_mode: bool = False,
+    allowed_roots: list[Path] | None = None,
 ) -> tuple[FastAPI, str]:
     """Build the FastAPI application for Axle Counter Studio (full 3-tab or --field-mode)."""
-    import shutil
-
     from axle_counter.labeler import (
         DatasetInfo,
         DatasetSplit,
@@ -211,6 +227,8 @@ def create_studio_app(
         build_yolo_split,
         discover_datasets,
     )
+
+    safe_roots = [p.resolve() for p in allowed_roots] if allowed_roots is not None else [Path("output").resolve()]
 
     if field_mode:
         datasets: dict[str, DatasetInfo] = {}
@@ -292,8 +310,12 @@ def create_studio_app(
     ) -> dict[str, Any]:
         """Cross-check Camera CSV against a Reference Sensor CSV (e.g. Magnetic Head) within time tolerance."""
         ref_raw = reference_csv or fbg_csv or "output/magnetic_passages.csv"
-        cam_p = Path(camera_csv)
-        ref_p = Path(ref_raw)
+        cam_p = _resolve_within_roots(camera_csv, safe_roots)
+        ref_p = _resolve_within_roots(ref_raw, safe_roots)
+        if cam_p is None:
+            return {"ok": False, "error": f"Camera CSV path must be inside output/: {camera_csv}"}
+        if ref_p is None:
+            return {"ok": False, "error": f"Reference CSV path must be inside output/: {ref_raw}"}
         if not cam_p.exists():
             return {"ok": False, "error": f"Camera CSV not found: {cam_p}"}
         if not ref_p.exists():
@@ -339,8 +361,10 @@ def create_studio_app(
 
     @app.get("/video", tags=["Field & Audit"])
     def stream_video(path: str = Query(default="")) -> FileResponse:
-        """Stream an audit/ground-truth MP4 clip (auto-transcoding non-H.264 OpenCV clips for browser playback)."""
-        vpath = Path(path).resolve()
+        """Stream an audit/ground-truth MP4 clip inside output/ (auto-transcoding non-H.264 OpenCV clips)."""
+        vpath = _resolve_within_roots(path, safe_roots)
+        if vpath is None:
+            raise HTTPException(status_code=403, detail="Video path must be inside output/")
         if not vpath.exists() or vpath.suffix.lower() not in (".mp4", ".webm", ".avi"):
             raise HTTPException(status_code=404, detail="Video clip not found")
         playable = _ensure_web_playable(vpath)
@@ -358,7 +382,7 @@ def create_studio_app(
     @app.get("/api/roi/meta", tags=["ROI Picker"])
     def get_roi_meta(video: str = Query(default="")) -> dict[str, Any]:
         """Return video dimensions, total frames, and current ROI/hysteresis from config.yaml."""
-        vpath = Path(video)
+        vpath = _resolve_within_roots(video, safe_roots) if video else None
         cfg_p = Path("config.yaml")
         init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
         hyst = 16
@@ -369,9 +393,9 @@ def create_studio_app(
             trk = (rc.get("counter") or {}).get("tracker") or {}
             if "hysteresis_px" in trk:
                 hyst = int(trk["hysteresis_px"])
-        if not video or not vpath.exists():
+        if vpath is None or not vpath.exists():
             return {
-                "error": "No video selected",
+                "error": "No video selected" if not video else "Video not found or outside output/",
                 "width": 1280,
                 "height": 720,
                 "total_frames": 1,
@@ -397,9 +421,11 @@ def create_studio_app(
 
     @app.get("/api/roi/frame", tags=["ROI Picker"])
     def get_roi_frame(video: str = Query(default=""), idx: int = Query(default=0, ge=0)) -> Response:
-        """Return a JPEG-encoded frame from a video clip for ROI aiming."""
-        vpath = Path(video)
-        if not video or not vpath.exists():
+        """Return a JPEG-encoded frame from a video clip inside output/ for ROI aiming."""
+        vpath = _resolve_within_roots(video, safe_roots)
+        if vpath is None:
+            raise HTTPException(status_code=403, detail="Video path must be inside output/")
+        if not vpath.exists():
             raise HTTPException(status_code=404, detail="Video not found")
         cap = cv2.VideoCapture(str(vpath))
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
@@ -848,6 +874,7 @@ def create_labeler_server(
     split_mode: str = "random",
     host: str = "127.0.0.1",
     field_mode: bool = False,
+    allowed_roots: list[Path] | None = None,
 ) -> tuple[UvicornServerAdapter, str]:
     """Create the FastAPI/Uvicorn Studio server (returns server adapter, initial_dataset_name)."""
     app, initial_dataset = create_studio_app(
@@ -856,6 +883,7 @@ def create_labeler_server(
         class_name=class_name,
         split_mode=split_mode,
         field_mode=field_mode,
+        allowed_roots=allowed_roots,
     )
     return UvicornServerAdapter(app, host=host, port=port), initial_dataset
 

@@ -217,7 +217,7 @@ def test_labeler_v2_multi_dataset_discovery_and_http_update(tmp_path: Path) -> N
     assert found["bogies"].class_names == ["bogie_a", "bogie_b"]
 
     # Spin up server on ephemeral port and verify reading + updating existing multi-class box
-    server, _ = create_labeler_server(root, port=0)
+    server, _ = create_labeler_server(root, port=0, allowed_roots=[tmp_path])
     port = server.server_port
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1235,6 +1235,50 @@ def test_studio_train_status_idle_and_missing_yaml_guard(tmp_path: Path) -> None
         with pytest.raises(HTTPError) as exc_info:
             opener.open(req)
         assert exc_info.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_studio_blocks_path_traversal_outside_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import threading
+    from urllib.error import HTTPError
+    from urllib.parse import quote
+    from urllib.request import ProxyHandler, build_opener
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "output").mkdir()
+    outside_mp4 = tmp_path / "secret.mp4"
+    outside_mp4.write_bytes(b"not-allowed")
+    outside_csv = tmp_path / "secret.csv"
+    outside_csv.write_text("passage_id,timestamp_utc,axle_count,direction\n", encoding="utf-8")
+
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(tmp_path / "no_ds", port=0, field_mode=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # /video must reject paths outside output/ with 403
+        with pytest.raises(HTTPError) as e1:
+            opener.open(f"{base}/video?path={quote('../secret.mp4')}")
+        assert e1.value.code == 403
+
+        # /api/roi/frame must reject paths outside output/ with 403
+        with pytest.raises(HTTPError) as e2:
+            opener.open(f"{base}/api/roi/frame?video={quote(str(outside_mp4))}&idx=0")
+        assert e2.value.code == 403
+
+        # /api/audit must reject CSV paths outside output/
+        with opener.open(
+            f"{base}/api/audit?camera_csv={quote(str(outside_csv))}&reference_csv={quote(str(outside_csv))}"
+        ) as r:
+            audit = json.loads(r.read().decode("utf-8"))
+        assert audit["ok"] is False
+        assert "output/" in audit["error"]
     finally:
         server.shutdown()
         server.server_close()
