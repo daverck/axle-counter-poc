@@ -750,6 +750,242 @@ def test_watch_daemon_publishes_mqtt_and_filters_zero_axle(tmp_path: Path) -> No
     assert hb["mqtt"]["queued_messages"] == 0
 
 
+class _MiniMqttBroker:
+    """Minimal in-process MQTT 3.1.1 TCP broker for real paho-mqtt wire-protocol integration tests."""
+
+    def __init__(self) -> None:
+        self._sock = None
+        self._thread = None
+        self._clients: list = []
+        self._running = False
+        self.port = 0
+        self.connects: list[dict] = []
+        self.published: list[tuple[str, dict, int, bool]] = []
+
+    @staticmethod
+    def _recv_exact(conn, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError("socket closed")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    @classmethod
+    def _recv_packet(cls, conn) -> tuple[int, int, bytes]:
+        b0 = cls._recv_exact(conn, 1)[0]
+        ptype = b0 >> 4
+        flags = b0 & 0x0F
+        mult = 1
+        rem_len = 0
+        while True:
+            b = cls._recv_exact(conn, 1)[0]
+            rem_len += (b & 0x7F) * mult
+            if not (b & 0x80):
+                break
+            mult *= 128
+        body = cls._recv_exact(conn, rem_len) if rem_len else b""
+        return ptype, flags, body
+
+    @staticmethod
+    def _read_str(buf: bytes, offset: int) -> tuple[str, int]:
+        slen = int.from_bytes(buf[offset : offset + 2], "big")
+        start = offset + 2
+        return buf[start : start + slen].decode("utf-8"), start + slen
+
+    def _handle_client(self, conn) -> None:
+        import json
+
+        try:
+            while self._running:
+                ptype, flags, body = self._recv_packet(conn)
+                if ptype == 1:  # CONNECT
+                    _, off = self._read_str(body, 0)  # protocol name
+                    off += 1  # protocol level
+                    cflags = body[off]
+                    off += 3  # connect flags + keepalive
+                    cid, off = self._read_str(body, off)
+                    will_topic = will_msg = None
+                    if cflags & 0x04:
+                        will_topic, off = self._read_str(body, off)
+                        will_msg, off = self._read_str(body, off)
+                    self.connects.append(
+                        {
+                            "client_id": cid,
+                            "will_topic": will_topic,
+                            "will_payload": json.loads(will_msg) if will_msg else None,
+                        }
+                    )
+                    conn.sendall(b"\x20\x02\x00\x00")  # CONNACK accepted
+                elif ptype == 3:  # PUBLISH
+                    qos = (flags >> 1) & 0x03
+                    retain = bool(flags & 0x01)
+                    topic, off = self._read_str(body, 0)
+                    if qos > 0:
+                        pid = body[off : off + 2]
+                        off += 2
+                        conn.sendall(b"\x40\x02" + pid)  # PUBACK
+                    payload = json.loads(body[off:].decode("utf-8"))
+                    self.published.append((topic, payload, qos, retain))
+                elif ptype == 12:  # PINGREQ
+                    conn.sendall(b"\xd0\x00")  # PINGRESP
+                elif ptype == 14:  # DISCONNECT
+                    break
+        except (EOFError, OSError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def start(self, port: int = 0) -> int:
+        import socket
+        import threading
+
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", port))
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self._running = True
+
+        def _accept_loop() -> None:
+            while self._running and self._sock is not None:
+                try:
+                    conn, _ = self._sock.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                self._clients.append(conn)
+                threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
+
+        self._thread = threading.Thread(target=_accept_loop, name="mini-mqtt-broker", daemon=True)
+        self._thread.start()
+        return self.port
+
+    def stop(self) -> None:
+        self._running = False
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        for c in list(self._clients):
+            try:
+                c.close()
+            except OSError:
+                pass
+        self._clients.clear()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+
+
+def test_mqtt_real_tcp_end_to_end_and_reconnect_flush(tmp_path: Path) -> None:
+    import time
+
+    from axle_counter.models import MqttConfig
+    from axle_counter.mqtt_client import MqttPublisher
+
+    broker = _MiniMqttBroker()
+    port = broker.start(0)
+    try:
+        # 1. End-to-end run_watch() with real paho-mqtt over TCP
+        src_video = tmp_path / "real_tcp_stream.mp4"
+        generate_synthetic_clip(
+            SynthTrainSpec(
+                name="tcp_e2e",
+                num_axles=6,
+                direction="L->R",
+                speed_px_per_frame=12.0,
+                timestamp_utc="2026-02-22T14:00:00+00:00",
+            ),
+            src_video,
+        )
+        cfg = AppConfig()
+        cfg.recorder.output_dir = str(tmp_path / "clips")
+        cfg.counter.output_csv = str(tmp_path / "camera_passages.csv")
+        cfg.counter.debug_video_dir = str(tmp_path / "debug")
+        cfg.watch.heartbeat_file = str(tmp_path / "watch_heartbeat.json")
+        cfg.mqtt = MqttConfig(
+            enabled=True,
+            broker_host="127.0.0.1",
+            broker_port=port,
+            client_id="cam-tcp-test",
+            technology="camera-yolo",
+            topic_passages="alstom/poc/axle-counter/camera-yolo/passages",
+            topic_health="alstom/poc/axle-counter/camera-yolo/health",
+            outbox_db=str(tmp_path / "watch_outbox.db"),
+        )
+
+        events = run_watch(cfg, source_uri=str(src_video), backend="classical", max_clips=1, save_debug_video=False)
+        assert len(events) == 1
+        assert events[0].axle_count == 6
+
+        # Verify LWT registered in real CONNECT packet and QoS 1 passage received over TCP
+        assert len(broker.connects) >= 1
+        assert broker.connects[0]["will_topic"] == "alstom/poc/axle-counter/camera-yolo/health"
+        assert broker.connects[0]["will_payload"]["status"] == "offline"
+        passages = [p for p in broker.published if p[0] == "alstom/poc/axle-counter/camera-yolo/passages"]
+        assert len(passages) == 1
+        assert passages[0][1]["axle_count"] == 6
+        assert passages[0][1]["technology"] == "camera-yolo"
+        assert passages[0][2] == 1  # QoS 1
+
+        # 2. Simulate broker outage -> SQLite outbox spool -> broker restart -> real TCP reconnect & auto-flush
+        broker.published.clear()
+        pub_cfg = MqttConfig(
+            enabled=True,
+            broker_host="127.0.0.1",
+            broker_port=port,
+            client_id="cam-reconnect-test",
+            outbox_db=str(tmp_path / "reconnect_outbox.db"),
+        )
+        pub = MqttPublisher(pub_cfg)
+        pub.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            while not pub.is_connected and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pub.is_connected
+
+            # Drop the broker mid-session
+            broker.stop()
+            deadline = time.monotonic() + 3.0
+            while pub.is_connected and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert not pub.is_connected
+
+            # Passage recorded while offline must spool safely in SQLite
+            pub.publish_passage(
+                PassageEvent("offline_p1", "2026-02-22T14:10:00+00:00", 10, "R->L", "output/clips/offline_p1.mp4"),
+                ntp_synced=True,
+            )
+            assert pub.outbox.count() == 1
+
+            # Restart broker on same port -> paho reconnects and flushes outbox automatically
+            broker.start(port=port)
+            deadline = time.monotonic() + 6.0
+            while pub.outbox.count() > 0 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pub.outbox.count() == 0
+            flushed = [p for p in broker.published if p[0] == pub_cfg.topic_passages]
+            assert len(flushed) == 1
+            assert flushed[0][1]["passage_id"] == "offline_p1"
+            assert flushed[0][1]["axle_count"] == 10
+            assert flushed[0][2] == 1
+        finally:
+            pub.close()
+    finally:
+        broker.stop()
+
+
+
 
 
 
