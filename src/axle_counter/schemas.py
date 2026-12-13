@@ -157,3 +157,48 @@ def export_schemas(out_dir: str | Path = "schemas") -> list[Path]:
     p_health.write_text(json.dumps(MqttHealthPayload.model_json_schema(), indent=2) + "\n", encoding="utf-8")
     p_asyncapi.write_text(yaml.safe_dump(build_asyncapi_spec(), sort_keys=False), encoding="utf-8")
     return [p_passage, p_health, p_asyncapi]
+
+
+# --- FastAPI / OpenAPI HTTP Request & Response Models ---
+
+
+class BoxModel(BaseModel):
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    class_id: int = Field(default=0, ge=0)
+
+
+class SaveLabelsRequest(BaseModel):
+    dataset: str = Field(min_length=1)
+    split: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    width: int = Field(default=0, ge=0)
+    height: int = Field(default=0, ge=0)
+    boxes: list[BoxModel] = Field(default_factory=list)
+
+
+class SkipRequest(BaseModel):
+    dataset: str = Field(min_length=1)
+    split: str = Field(min_length=1)
+    name: str = Field(default="")
+
+
+class SplitRequest(BaseModel):
+    dataset: str = Field(min_length=1)
+    split_mode: Literal["random", "block", "group"] | None = None
+
+
+class SaveRoiRequest(BaseModel):
+    x_min: float = Field(ge=0.0, le=1.0)
+    x_max: float = Field(ge=0.0, le=1.0)
+    y_min: float = Field(ge=0.0, le=1.0)
+    y_max: float = Field(ge=0.0, le=1.0)
+    line_x: float = Field(ge=0.0, le=1.0)
+
+
+class HealthApiResponse(BaseModel):
+    exists: bool
+    heartbeat: dict[str, Any] | None = None
+

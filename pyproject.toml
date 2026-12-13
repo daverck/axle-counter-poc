@@ -5,6 +5,7 @@ description = "Low-cost camera-based train axle counter POC for cross-checking F
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.115.0",
     "lap>=0.5.12",
     "numpy>=1.26.0",
     "opencv-python>=4.9.0",
@@ -14,6 +15,7 @@ dependencies = [
     "torch>=2.6.0,<2.7.0",
     "torchvision>=0.21.0,<0.22.0",
     "ultralytics>=8.3.0",
+    "uvicorn>=0.34.0",
 ]
 
 [[tool.uv.index]]

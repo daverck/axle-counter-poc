@@ -1132,6 +1132,35 @@ def test_pydantic_schemas_validate_and_export_asyncapi(tmp_path: Path) -> None:
     assert "health" in asyncapi["channels"]
 
 
+def test_studio_fastapi_serves_openapi_and_swagger_docs(tmp_path: Path) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, build_opener
+
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(tmp_path / "no_ds", port=0, field_mode=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with opener.open(f"{base}/openapi.json") as r:
+            spec = json.loads(r.read().decode("utf-8"))
+        assert spec["openapi"].startswith("3.")
+        assert spec["info"]["title"] == "Axle Counter Studio API"
+        for expected_path in ("/api/health", "/api/audit", "/api/roi/save", "/api/labels"):
+            assert expected_path in spec["paths"]
+
+        with opener.open(f"{base}/docs") as r:
+            docs_html = r.read()
+            assert r.status == 200
+            assert b"swagger-ui" in docs_html
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 
 
 

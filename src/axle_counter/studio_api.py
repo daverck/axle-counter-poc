@@ -1,0 +1,701 @@
+"""FastAPI + Uvicorn HTTP/OpenAPI server for Axle Counter Studio and standalone ROI Picker."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import socket
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+import cv2
+import uvicorn
+import yaml
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+
+from axle_counter.compare import compare_csvs
+from axle_counter.schemas import (
+    HealthApiResponse,
+    SaveLabelsRequest,
+    SaveRoiRequest,
+    SkipRequest,
+    SplitRequest,
+)
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _render_spa_html(standalone_roi: bool = False, field_mode: bool = False) -> Response:
+    index_path = _STATIC_DIR / "index.html"
+    if not index_path.exists():
+        return PlainTextResponse(
+            "Studio frontend not built. Run: cd web && pnpm install && pnpm build",
+            status_code=503,
+        )
+    html = index_path.read_text(encoding="utf-8")
+    flags: list[str] = []
+    if standalone_roi:
+        flags.append("window.__STANDALONE_ROI__ = true;")
+    if field_mode:
+        flags.append("window.__FIELD_MODE__ = true;")
+    if flags:
+        html = html.replace("</head>", f"<script>{' '.join(flags)}</script></head>", 1)
+    return HTMLResponse(content=html)
+
+
+def _serve_asset(asset_path: str) -> Response:
+    rel = f"assets/{asset_path.lstrip('/')}"
+    if ".." in Path(rel).parts:
+        raise HTTPException(status_code=404)
+    target = (_STATIC_DIR / rel).resolve()
+    try:
+        target.relative_to(_STATIC_DIR.resolve())
+    except ValueError as exc:
+        raise HTTPException(status_code=404) from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404)
+    ctype, _ = mimetypes.guess_type(target.name)
+    return Response(
+        content=target.read_bytes(),
+        media_type=ctype or "application/octet-stream",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+class UvicornServerAdapter:
+    """HTTPServer-compatible lifecycle wrapper around uvicorn.Server (supports ephemeral port=0)."""
+
+    def __init__(self, app: FastAPI, host: str = "127.0.0.1", port: int = 8765) -> None:
+        self.app = app
+        self.host = host
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind((host, port))
+        self._sock.listen(64)
+        self.server_port: int = int(self._sock.getsockname()[1])
+        config = uvicorn.Config(
+            app,
+            host=host,
+            port=self.server_port,
+            log_level="warning",
+            access_log=False,
+        )
+        self._server = uvicorn.Server(config)
+        # Disable uvicorn's own signal handlers when run in worker threads (pytest)
+        self._server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+
+    def serve_forever(self) -> None:
+        self._server.run(sockets=[self._sock])
+
+    def shutdown(self) -> None:
+        self._server.should_exit = True
+
+    def server_close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def create_studio_app(
+    target_path: str | Path,
+    val_ratio: float = 0.15,
+    class_name: str = "train_wheel",
+    split_mode: str = "random",
+    field_mode: bool = False,
+) -> tuple[FastAPI, str]:
+    """Build the FastAPI application for Axle Counter Studio (full 3-tab or --field-mode)."""
+    import shutil
+
+    from axle_counter.labeler import (
+        DatasetInfo,
+        DatasetSplit,
+        LabeledBox,
+        _list_images,
+        _load_labeled_boxes,
+        _save_labeled_boxes,
+        build_yolo_split,
+        discover_datasets,
+    )
+
+    if field_mode:
+        datasets: dict[str, DatasetInfo] = {}
+        initial_dataset = ""
+    else:
+        datasets, initial_dataset = discover_datasets(target_path, default_class=class_name)
+
+    def _get_split(ds_name: str, split_name: str) -> tuple[DatasetInfo, DatasetSplit]:
+        ds = datasets[ds_name]
+        return ds, ds.splits[split_name]
+
+    def _load_prelabeled(ds_root: Path) -> set[str]:
+        p = ds_root / "prelabeled.json"
+        if not p.exists():
+            return set()
+        try:
+            return set(json.loads(p.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, TypeError):
+            return set()
+
+    def _clear_prelabeled(ds_root: Path, stem: str) -> None:
+        p = ds_root / "prelabeled.json"
+        if not p.exists():
+            return
+        stems = _load_prelabeled(ds_root)
+        if stem in stems:
+            stems.discard(stem)
+            p.write_text(json.dumps(sorted(stems), indent=2), encoding="utf-8")
+
+    app = FastAPI(
+        title="Axle Counter Studio API",
+        version="1.0.0",
+        description=(
+            "FastAPI backend for Axle Counter Studio: YOLO wheel labeler, ROI & hysteresis calibrator, "
+            "FBG cross-check audit report, and live field daemon health."
+        ),
+    )
+
+    # --- SPA & Static Assets ---
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/roi", include_in_schema=False)
+    @app.get("/audit", include_in_schema=False)
+    def spa_index() -> Response:
+        return _render_spa_html(standalone_roi=False, field_mode=field_mode)
+
+    @app.get("/assets/{asset_path:path}", include_in_schema=False)
+    def static_assets(asset_path: str) -> Response:
+        return _serve_asset(asset_path)
+
+    # --- Field & Audit Endpoints ---
+
+    @app.get("/api/health", response_model=HealthApiResponse, tags=["Field & Audit"])
+    def get_health() -> HealthApiResponse:
+        """Return live watch daemon heartbeat (disk usage, NTP clock sync, MQTT status, last passage)."""
+        hb_path = Path("output/watch_heartbeat.json")
+        if not hb_path.exists():
+            return HealthApiResponse(exists=False, heartbeat=None)
+        try:
+            hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
+            return HealthApiResponse(exists=True, heartbeat=hb_data)
+        except json.JSONDecodeError:
+            return HealthApiResponse(exists=False, heartbeat=None)
+
+    @app.get("/api/audit", tags=["Field & Audit"])
+    def get_audit(
+        camera_csv: str = Query(default="output/camera_passages.csv"),
+        fbg_csv: str = Query(default="output/synth/fbg_passages.csv"),
+        tolerance: float = Query(default=15.0, ge=0.0),
+    ) -> dict[str, Any]:
+        """Cross-check Camera CSV against Alstom's FBG CSV within the specified time tolerance."""
+        cam_p = Path(camera_csv)
+        fbg_p = Path(fbg_csv)
+        if not cam_p.exists():
+            return {"ok": False, "error": f"Camera CSV not found: {cam_p}"}
+        if not fbg_p.exists():
+            return {"ok": False, "error": f"FBG CSV not found: {fbg_p}"}
+        rows = compare_csvs(cam_p, fbg_p, tolerance_seconds=tolerance)
+        matches = sum(1 for r in rows if r.status == "MATCH")
+        mismatches = sum(1 for r in rows if r.status == "MISMATCH")
+        cam_only = sum(1 for r in rows if r.status == "CAMERA_ONLY")
+        fbg_only = sum(1 for r in rows if r.status == "FBG_ONLY")
+        matched_total = matches + mismatches
+        dts = [abs(r.time_diff_seconds) for r in rows if r.time_diff_seconds is not None]
+        return {
+            "ok": True,
+            "summary": {
+                "total": len(rows),
+                "matches": matches,
+                "mismatches": mismatches,
+                "camera_only": cam_only,
+                "fbg_only": fbg_only,
+                "matched_total": matched_total,
+                "match_rate_percent": (100.0 * matches / matched_total) if matched_total else 0.0,
+                "total_camera_axles": sum(r.camera_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
+                "total_fbg_axles": sum(r.fbg_axles or 0 for r in rows if r.status in ("MATCH", "MISMATCH")),
+                "max_abs_dt": max(dts) if dts else None,
+            },
+            "rows": [
+                {
+                    "status": r.status,
+                    "timestamp_utc": r.timestamp_utc,
+                    "camera_axles": r.camera_axles,
+                    "fbg_axles": r.fbg_axles,
+                    "time_diff_seconds": r.time_diff_seconds,
+                    "clip_path": r.clip_path,
+                    "debug_video_path": r.debug_video_path,
+                }
+                for r in rows
+            ],
+        }
+
+    @app.get("/video", tags=["Field & Audit"])
+    def stream_video(path: str = Query(default="")) -> FileResponse:
+        """Stream an audit MP4 video clip with HTTP 206 byte-range seeking."""
+        vpath = Path(path).resolve()
+        if not vpath.exists() or vpath.suffix.lower() not in (".mp4", ".webm", ".avi"):
+            raise HTTPException(status_code=404, detail="Video clip not found")
+        return FileResponse(path=str(vpath), media_type="video/mp4")
+
+    # --- ROI Picker Endpoints ---
+
+    @app.get("/api/roi/clips", tags=["ROI Picker"])
+    def list_roi_clips() -> dict[str, list[str]]:
+        """List MP4 clips under output/clips/ for visual ROI calibration."""
+        clips_root = Path("output/clips")
+        found = sorted(p.as_posix() for p in clips_root.rglob("*.mp4")) if clips_root.exists() else []
+        return {"clips": found}
+
+    @app.get("/api/roi/meta", tags=["ROI Picker"])
+    def get_roi_meta(video: str = Query(default="")) -> dict[str, Any]:
+        """Return video dimensions, total frames, and current ROI/hysteresis from config.yaml."""
+        vpath = Path(video)
+        cfg_p = Path("config.yaml")
+        init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
+        hyst = 16
+        if cfg_p.exists():
+            rc = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+            if isinstance(rc.get("roi"), dict):
+                init_roi.update(rc["roi"])
+            trk = (rc.get("counter") or {}).get("tracker") or {}
+            if "hysteresis_px" in trk:
+                hyst = int(trk["hysteresis_px"])
+        if not video or not vpath.exists():
+            return {
+                "error": "No video selected",
+                "width": 1280,
+                "height": 720,
+                "total_frames": 1,
+                "initial_frame": 0,
+                "hysteresis_px": hyst,
+                "roi": init_roi,
+                "config_path": str(cfg_p),
+            }
+        cap = cv2.VideoCapture(str(vpath))
+        total_f = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+        vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+        return {
+            "width": vw,
+            "height": vh,
+            "total_frames": total_f,
+            "initial_frame": min(total_f - 1, int(total_f * 0.15)),
+            "hysteresis_px": hyst,
+            "roi": init_roi,
+            "config_path": str(cfg_p),
+        }
+
+    @app.get("/api/roi/frame", tags=["ROI Picker"])
+    def get_roi_frame(video: str = Query(default=""), idx: int = Query(default=0, ge=0)) -> Response:
+        """Return a JPEG-encoded frame from a video clip for ROI aiming."""
+        vpath = Path(video)
+        if not video or not vpath.exists():
+            raise HTTPException(status_code=404, detail="Video not found")
+        cap = cv2.VideoCapture(str(vpath))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ok, frame = cap.read()
+        cap.release()
+        if not ok or frame is None:
+            raise HTTPException(status_code=404, detail="Frame not found")
+        ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok_enc:
+            raise HTTPException(status_code=500, detail="JPEG encoding failed")
+        return Response(content=buf.tobytes(), media_type="image/jpeg")
+
+    @app.post("/api/roi/save", tags=["ROI Picker"])
+    def save_roi(payload: SaveRoiRequest) -> dict[str, Any]:
+        """Persist calibrated ROI & virtual counting line into config.yaml."""
+        cfg_p = Path("config.yaml")
+        result = {
+            "x_min": round(payload.x_min, 4),
+            "x_max": round(payload.x_max, 4),
+            "y_min": round(payload.y_min, 4),
+            "y_max": round(payload.y_max, 4),
+            "line_x": round(payload.line_x, 4),
+        }
+        raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+        raw = raw or {}
+        raw["roi"] = result
+        cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        return {"ok": True, "config_path": str(cfg_p), "roi": result}
+
+    # --- Labeler Endpoints ---
+
+    @app.get("/api/datasets", tags=["Labeler"])
+    def get_datasets() -> dict[str, Any]:
+        """Discover datasets, splits, and class names under the configured dataset root."""
+        nonlocal datasets
+        if field_mode:
+            return {"initial_dataset": "", "datasets": {}}
+        datasets, _ = discover_datasets(target_path, default_class=class_name)
+        return {
+            "initial_dataset": initial_dataset if initial_dataset in datasets else next(iter(datasets)),
+            "datasets": {
+                name: {
+                    "splits": list(info.splits.keys()),
+                    "class_names": info.class_names,
+                }
+                for name, info in datasets.items()
+            },
+        }
+
+    @app.get("/api/list", tags=["Labeler"])
+    def list_split_images(
+        dataset: str = Query(default=""),
+        split: str = Query(default=""),
+    ) -> dict[str, list[dict[str, Any]]]:
+        """List frames in a dataset split with reviewed/pre-labeled status and box counts."""
+        ds_name = dataset or initial_dataset
+        if ds_name not in datasets or split not in datasets[ds_name].splits:
+            return {"images": []}
+        ds, sp = _get_split(ds_name, split)
+        prelabeled = _load_prelabeled(ds.root) if split == "raw" else set()
+        items: list[dict[str, Any]] = []
+        for p in _list_images(sp.images_dir):
+            lbl_p = sp.labels_dir / f"{p.stem}.txt"
+            if lbl_p.exists():
+                n_boxes = sum(1 for ln in lbl_p.read_text(encoding="utf-8").splitlines() if ln.strip())
+                items.append(
+                    {
+                        "name": p.name,
+                        "labeled": True,
+                        "prelabeled": p.stem in prelabeled,
+                        "box_count": n_boxes,
+                    }
+                )
+            else:
+                items.append({"name": p.name, "labeled": False, "prelabeled": False, "box_count": 0})
+        return {"images": items}
+
+    @app.get("/api/labels", tags=["Labeler"])
+    def get_labels(
+        dataset: str = Query(default=""),
+        split: str = Query(default=""),
+        name: str = Query(default=""),
+    ) -> dict[str, list[dict[str, int]]]:
+        """Load pixel bounding boxes for a single frame."""
+        ds_name = dataset or initial_dataset
+        fname = Path(name).name
+        if ds_name not in datasets or split not in datasets[ds_name].splits:
+            return {"boxes": []}
+        _, sp = _get_split(ds_name, split)
+        img_p = sp.images_dir / fname
+        if not img_p.exists():
+            return {"boxes": []}
+        img = cv2.imread(str(img_p))
+        if img is None:
+            return {"boxes": []}
+        h, w = img.shape[:2]
+        boxes = _load_labeled_boxes(sp.labels_dir / f"{img_p.stem}.txt", w, h)
+        return {
+            "boxes": [
+                {"x1": b.x1, "y1": b.y1, "x2": b.x2, "y2": b.y2, "class_id": b.class_id}
+                for b in boxes
+            ]
+        }
+
+    @app.get("/image", tags=["Labeler"])
+    def get_image(
+        dataset: str = Query(default=""),
+        split: str = Query(default=""),
+        name: str = Query(default=""),
+    ) -> Response:
+        """Serve a raw dataset image file."""
+        ds_name = dataset or initial_dataset
+        fname = Path(name).name
+        if ds_name not in datasets or split not in datasets[ds_name].splits:
+            raise HTTPException(status_code=404)
+        _, sp = _get_split(ds_name, split)
+        img_p = sp.images_dir / fname
+        if not img_p.exists():
+            raise HTTPException(status_code=404)
+        ctype = "image/png" if img_p.suffix.lower() == ".png" else "image/jpeg"
+        return Response(content=img_p.read_bytes(), media_type=ctype)
+
+    @app.post("/api/labels", tags=["Labeler"])
+    def save_labels(payload: SaveLabelsRequest) -> Response:
+        """Save YOLO bounding boxes for a frame and mark it as hand-reviewed."""
+        ds_name = payload.dataset or initial_dataset
+        split_name = payload.split
+        name = Path(payload.name).name
+        if ds_name not in datasets or split_name not in datasets[ds_name].splits:
+            return JSONResponse({"ok": False, "error": "Invalid dataset/split"}, status_code=400)
+        ds, sp = _get_split(ds_name, split_name)
+        w, h = payload.width, payload.height
+        if w <= 0 or h <= 0:
+            img_p = sp.images_dir / name
+            if img_p.exists():
+                img = cv2.imread(str(img_p))
+                if img is not None:
+                    h, w = img.shape[:2]
+        if w <= 0 or h <= 0:
+            return JSONResponse({"ok": False, "error": "Invalid image dimensions"}, status_code=400)
+        boxes = [LabeledBox(x1=b.x1, y1=b.y1, x2=b.x2, y2=b.y2, class_id=b.class_id) for b in payload.boxes]
+        _save_labeled_boxes(sp.labels_dir / f"{Path(name).stem}.txt", boxes, w, h)
+        if split_name == "raw":
+            _clear_prelabeled(ds.root, Path(name).stem)
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/skip", tags=["Labeler"])
+    def skip_frame(payload: SkipRequest) -> Response:
+        """Move a frame (and any label) into skipped/ so it is excluded from training."""
+        ds_name = payload.dataset or initial_dataset
+        split_name = payload.split
+        name = Path(payload.name).name
+        if ds_name not in datasets or split_name not in datasets[ds_name].splits:
+            return JSONResponse({"ok": False}, status_code=400)
+        ds, sp = _get_split(ds_name, split_name)
+        img_p = sp.images_dir / name
+        if img_p.exists():
+            skipped_dir = ds.root / "skipped"
+            skipped_dir.mkdir(parents=True, exist_ok=True)
+            lbl_p = sp.labels_dir / f"{img_p.stem}.txt"
+            if lbl_p.exists():
+                shutil.move(str(lbl_p), str(skipped_dir / lbl_p.name))
+            shutil.move(str(img_p), str(skipped_dir / img_p.name))
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/unskip", tags=["Labeler"])
+    def unskip_frame(payload: SkipRequest) -> Response:
+        """Restore a skipped frame (or the most recently skipped frame on disk)."""
+        ds_name = payload.dataset or initial_dataset
+        split_name = payload.split
+        raw_name = payload.name.strip()
+        if ds_name not in datasets or split_name not in datasets[ds_name].splits:
+            return JSONResponse({"ok": False, "error": "Invalid dataset/split"}, status_code=400)
+        ds, sp = _get_split(ds_name, split_name)
+        skipped_dir = ds.root / "skipped"
+        if raw_name:
+            skipped_img = skipped_dir / Path(raw_name).name
+        else:
+            skipped_imgs = _list_images(skipped_dir)
+            if not skipped_imgs:
+                return JSONResponse({"ok": False, "error": "No skipped frames on disk"}, status_code=404)
+            skipped_img = max(skipped_imgs, key=lambda p: p.stat().st_mtime)
+        if not skipped_img.exists():
+            return JSONResponse({"ok": False, "error": "Skipped image not found"}, status_code=404)
+        name = skipped_img.name
+        sp.images_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(skipped_img), str(sp.images_dir / name))
+        skipped_lbl = skipped_dir / f"{Path(name).stem}.txt"
+        if skipped_lbl.exists():
+            sp.labels_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(skipped_lbl), str(sp.labels_dir / skipped_lbl.name))
+        return JSONResponse({"ok": True, "name": name})
+
+    @app.post("/api/split", tags=["Labeler"])
+    def trigger_split(payload: SplitRequest) -> Response:
+        """Rebuild train/ and valid/ folders + data.yaml using random, block, or group splitting."""
+        ds_name = payload.dataset or initial_dataset
+        req_mode = payload.split_mode or split_mode
+        if ds_name not in datasets:
+            return JSONResponse({"ok": False, "error": "Unknown dataset"}, status_code=400)
+        try:
+            data_yaml, n_tr, n_va = build_yolo_split(
+                datasets[ds_name].root,
+                val_ratio=val_ratio,
+                class_name=class_name,
+                split_mode=req_mode,
+            )
+            return JSONResponse(
+                {"ok": True, "train": n_tr, "valid": n_va, "split_mode": req_mode, "data_yaml": str(data_yaml)}
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    return app, initial_dataset
+
+
+def create_labeler_server(
+    target_path: str | Path,
+    val_ratio: float = 0.15,
+    class_name: str = "train_wheel",
+    port: int = 8765,
+    split_mode: str = "random",
+    host: str = "127.0.0.1",
+    field_mode: bool = False,
+) -> tuple[UvicornServerAdapter, str]:
+    """Create the FastAPI/Uvicorn Studio server (returns server adapter, initial_dataset_name)."""
+    app, initial_dataset = create_studio_app(
+        target_path,
+        val_ratio=val_ratio,
+        class_name=class_name,
+        split_mode=split_mode,
+        field_mode=field_mode,
+    )
+    return UvicornServerAdapter(app, host=host, port=port), initial_dataset
+
+
+def run_interactive_labeler(
+    dataset_dir: str | Path = "datasets",
+    val_ratio: float = 0.15,
+    class_name: str = "train_wheel",
+    port: int = 8765,
+    split_mode: str = "random",
+    host: str = "127.0.0.1",
+    field_mode: bool = False,
+    no_browser: bool = False,
+) -> None:
+    """Launch the FastAPI Studio server (full 3-tab mode or headless Raspberry Pi --field-mode)."""
+    from axle_counter.labeler import build_yolo_split, discover_datasets
+
+    server, initial_ds = create_labeler_server(
+        dataset_dir,
+        val_ratio=val_ratio,
+        class_name=class_name,
+        port=port,
+        split_mode=split_mode,
+        host=host,
+        field_mode=field_mode,
+    )
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    default_path = "/audit" if field_mode else "/"
+    url = f"http://{display_host}:{server.server_port}{default_path}"
+    if field_mode:
+        print(f"Axle Counter Studio (Field Mode) listening on http://{host}:{server.server_port}/audit", flush=True)
+        print("Tabs: /roi (ROI Picker) | /audit (Audit Report) | /docs (OpenAPI). Press Ctrl+C to stop.", flush=True)
+    else:
+        print(f"Axle Counter Studio running at {url} (initial dataset: {initial_ds})", flush=True)
+        print("Tabs: / (Labeler) | /roi (ROI Picker) | /audit (Audit Report) | /docs (OpenAPI). Press Ctrl+C to stop.", flush=True)
+    if not no_browser and not field_mode:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping studio...", flush=True)
+    finally:
+        server.server_close()
+
+    if field_mode:
+        return
+
+    datasets, _ = discover_datasets(dataset_dir, default_class=class_name)
+    if initial_ds in datasets and "raw" in datasets[initial_ds].splits:
+        raw_split = datasets[initial_ds].splits["raw"]
+        if any(raw_split.labels_dir.glob("*.txt")):
+            data_yaml, n_tr, n_va = build_yolo_split(
+                datasets[initial_ds].root,
+                val_ratio=val_ratio,
+                class_name=class_name,
+                split_mode=split_mode,
+            )
+            print(f"Dataset split ready: {n_tr} train / {n_va} valid -> {data_yaml}", flush=True)
+
+
+def create_roi_picker_app(
+    video_path: str | Path,
+    config_path: str | Path = "config.yaml",
+) -> tuple[FastAPI, dict[str, Any]]:
+    """Build the FastAPI application for standalone ROI Picker."""
+    vid = Path(video_path)
+    cap = cv2.VideoCapture(str(vid))
+    if not cap.isOpened():
+        raise RuntimeError(f"Unable to open video: {vid}")
+    total_frames = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+
+    cfg_p = Path(config_path)
+    init_roi = {"x_min": 0.05, "x_max": 0.95, "y_min": 0.45, "y_max": 0.75, "line_x": 0.50}
+    hysteresis_px = 16
+    if cfg_p.exists():
+        raw_cfg = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+        if isinstance(raw_cfg.get("roi"), dict):
+            init_roi.update(raw_cfg["roi"])
+        trk = (raw_cfg.get("counter") or {}).get("tracker") or {}
+        if "hysteresis_px" in trk:
+            hysteresis_px = int(trk["hysteresis_px"])
+
+    saved_state: dict[str, Any] = {"roi": dict(init_roi)}
+
+    app = FastAPI(title="Axle Counter ROI Picker API", version="1.0.0")
+
+    @app.get("/", include_in_schema=False)
+    def roi_index() -> Response:
+        return _render_spa_html(standalone_roi=True, field_mode=False)
+
+    @app.get("/assets/{asset_path:path}", include_in_schema=False)
+    def roi_assets(asset_path: str) -> Response:
+        return _serve_asset(asset_path)
+
+    @app.get("/api/meta", tags=["ROI Picker"])
+    def get_meta() -> dict[str, Any]:
+        return {
+            "width": width,
+            "height": height,
+            "total_frames": total_frames,
+            "initial_frame": min(total_frames - 1, int(total_frames * 0.15)),
+            "hysteresis_px": hysteresis_px,
+            "roi": saved_state["roi"],
+            "config_path": str(cfg_p),
+        }
+
+    @app.get("/frame", tags=["ROI Picker"])
+    def get_frame(idx: int = Query(default=0, ge=0)) -> Response:
+        req_idx = max(0, min(total_frames - 1, idx))
+        c = cv2.VideoCapture(str(vid))
+        c.set(cv2.CAP_PROP_POS_FRAMES, req_idx)
+        ok, frame = c.read()
+        c.release()
+        if not ok or frame is None:
+            raise HTTPException(status_code=404, detail="Frame not found")
+        ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok_enc:
+            raise HTTPException(status_code=500, detail="JPEG encoding failed")
+        return Response(content=buf.tobytes(), media_type="image/jpeg")
+
+    @app.post("/api/save", tags=["ROI Picker"])
+    def save_config_roi(payload: SaveRoiRequest) -> dict[str, Any]:
+        result = {
+            "x_min": round(payload.x_min, 4),
+            "x_max": round(payload.x_max, 4),
+            "y_min": round(payload.y_min, 4),
+            "y_max": round(payload.y_max, 4),
+            "line_x": round(payload.line_x, 4),
+        }
+        saved_state["roi"] = result
+        raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+        raw = raw or {}
+        raw["roi"] = result
+        cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        yaml_str = yaml.safe_dump({"roi": result}, sort_keys=False)
+        print(f"\nSaved ROI to {cfg_p}:\n{yaml_str}", flush=True)
+        return {"ok": True, "config_path": str(cfg_p), "roi": result, "yaml": yaml_str}
+
+    return app, saved_state
+
+
+def create_roi_picker_server(
+    video_path: str | Path,
+    config_path: str | Path = "config.yaml",
+    port: int = 8766,
+) -> tuple[UvicornServerAdapter, dict[str, Any]]:
+    """Create the FastAPI/Uvicorn standalone ROI Picker server."""
+    app, saved_state = create_roi_picker_app(video_path, config_path=config_path)
+    return UvicornServerAdapter(app, host="127.0.0.1", port=port), saved_state
+
+
+def run_roi_picker(
+    video_path: str | Path,
+    config_path: str | Path = "config.yaml",
+    save_config: bool = False,
+    port: int = 8766,
+) -> dict[str, float]:
+    """Launch the standalone browser ROI and virtual counting-line picker."""
+    _ = save_config
+    server, saved_state = create_roi_picker_server(video_path, config_path=config_path, port=port)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    print(f"ROI Picker running at {url} (video: {video_path})", flush=True)
+    print("Opening in your browser... Click 'Save to config.yaml' then press Ctrl+C here when done.", flush=True)
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping ROI picker...", flush=True)
+    finally:
+        server.server_close()
+    return saved_state["roi"]
