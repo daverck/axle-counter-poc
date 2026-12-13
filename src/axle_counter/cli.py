@@ -10,6 +10,7 @@ import yaml
 
 from axle_counter.compare import compare_csvs, format_report
 from axle_counter.counter import count_clip, write_passages_csv
+from axle_counter.doctor import doctor_to_json, format_doctor_report, run_doctor
 from axle_counter.eval import evaluate_clips, format_eval_report, load_ground_truth, save_eval_json
 from axle_counter.labeler import build_yolo_split, extract_frames, run_interactive_labeler, run_roi_picker
 from axle_counter.models import AppConfig
@@ -338,6 +339,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--backend", choices=["classical", "yolo"], default="classical")
     p_demo.add_argument("--export-yolo-dataset", action="store_true")
 
+    p_doc = sub.add_parser("doctor", help="Run on-site pre-flight checks (RTSP, weights, NTP, disk, MQTT)")
+    p_doc.add_argument("--source", default=None, help="Override video/RTSP source URI")
+    p_doc.add_argument("--backend", choices=["classical", "yolo"], default=None)
+    p_doc.add_argument("--weights", default=None, help="Override YOLO weights path")
+    p_doc.add_argument("--skip-source", action="store_true", help="Skip opening the video/RTSP source")
+    p_doc.add_argument("--json", action="store_true", help="Output JSON instead of human-readable text")
+
     return parser
 
 
@@ -368,6 +376,20 @@ def main(argv: list[str] | None = None) -> None:
         _cmd_watch(args, config)
     elif args.command == "demo":
         _cmd_demo(args, config)
+    elif args.command == "doctor":
+        results = run_doctor(
+            config,
+            source_uri=args.source,
+            backend=args.backend,
+            weights=args.weights,
+            skip_source=args.skip_source,
+        )
+        if args.json:
+            print(doctor_to_json(results))
+        else:
+            print(format_doctor_report(results))
+        if any(r.status == "FAIL" for r in results):
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

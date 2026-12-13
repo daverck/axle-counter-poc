@@ -1015,6 +1015,68 @@ def test_studio_field_mode_starts_without_datasets_and_injects_flag(tmp_path: Pa
         thread.join(timeout=2)
 
 
+def test_doctor_checks_all_components_and_reports_verdict(tmp_path: Path) -> None:
+    import json
+
+    from axle_counter.doctor import doctor_to_json, format_doctor_report, run_doctor
+
+    clip = tmp_path / "sample.mp4"
+    generate_synthetic_clip(
+        SynthTrainSpec(name="doc_test", num_axles=4, direction="L->R", speed_px_per_frame=12.0),
+        clip,
+    )
+    fake_weights = tmp_path / "eu_wheel.pt"
+    fake_weights.write_bytes(b"weights")
+
+    broker = _MiniMqttBroker()
+    port = broker.start(0)
+    try:
+        cfg = AppConfig()
+        cfg.source.uri = str(clip)
+        cfg.recorder.output_dir = str(tmp_path)
+        cfg.counter.backend = "yolo"
+        cfg.counter.yolo.weights = str(fake_weights)
+        cfg.mqtt.enabled = True
+        cfg.mqtt.broker_host = "127.0.0.1"
+        cfg.mqtt.broker_port = port
+
+        results = run_doctor(
+            cfg,
+            clock_fn=lambda: {"ntp_synced": True, "source": "stub", "detail": "ok"},
+            disk_usage_fn=lambda _p: (100 * 1024**3, 40 * 1024**3, 60 * 1024**3),
+        )
+        statuses = {r.name: r.status for r in results}
+        assert statuses["ROI & Counting Line"] == "PASS"
+        assert statuses["Video / RTSP Source"] == "PASS"
+        assert statuses["Detector / Weights"] == "PASS"
+        assert statuses["NTP Clock Sync"] == "PASS"
+        assert statuses["Disk Space"] == "PASS"
+        assert statuses["MQTT Broker"] == "PASS"
+        assert "READY FOR FIELD DEPLOYMENT" in format_doctor_report(results)
+        assert json.loads(doctor_to_json(results))["ok"] is True
+
+        # Missing weights + unreachable broker + unsynced NTP should fail cleanly
+        broker.stop()
+        bad_results = run_doctor(
+            cfg,
+            weights=str(tmp_path / "missing.pt"),
+            skip_source=True,
+            timeout_seconds=0.3,
+            clock_fn=lambda: {"ntp_synced": False, "source": "stub", "detail": "unsynced"},
+            disk_usage_fn=lambda _p: (100 * 1024**3, 92 * 1024**3, 8 * 1024**3),
+        )
+        bad_map = {r.name: r.status for r in bad_results}
+        assert bad_map["Video / RTSP Source"] == "SKIP"
+        assert bad_map["Detector / Weights"] == "FAIL"
+        assert bad_map["NTP Clock Sync"] == "FAIL"
+        assert bad_map["Disk Space"] == "FAIL"
+        assert bad_map["MQTT Broker"] == "FAIL"
+        assert "NOT READY" in format_doctor_report(bad_results)
+        assert json.loads(doctor_to_json(bad_results))["ok"] is False
+    finally:
+        broker.stop()
+
+
 
 
 

@@ -65,6 +65,9 @@ uv run axle-counter record --source "rtsp://user:pass@192.168.1.50:554/stream1"
 # Unattended field daemon: record + background count + CSV + disk guard + optional MQTT
 uv run axle-counter watch --source "rtsp://user:pass@192.168.1.50:554/stream1" --backend yolo --weights models/eu_wheel_v2.pt
 
+# On-site pre-flight check (RTSP stream, YOLO weights, NTP clock, disk space, MQTT broker)
+uv run axle-counter doctor --source "rtsp://user:pass@192.168.1.50:554/stream1" --backend yolo --weights models/eu_wheel_v2.pt
+
 # Count axles in a clip or folder of clips (ByteTrack is enabled by default for YOLO)
 uv run axle-counter count output/clips/4b079767-53ab-4330-9be2-8e6dbf0801ba.mp4 --backend yolo --weights models/eu_wheel_v2.pt --roi-y 0.45,0.75
 uv run axle-counter count output/clips --backend yolo --weights models/eu_wheel_v2.pt --tracker bytetrack.yaml
