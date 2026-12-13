@@ -663,12 +663,15 @@ def test_mqtt_publisher_offline_spool_and_flush_on_reconnect(tmp_path: Path, mon
     client = fake_holder["client"]
 
     # Verify LWT, env-var auth, and TLS configuration
-    assert client.will == (
-        "alstom/poc/axle-counter/camera-yolo/health",
-        {"client_id": "cam-track-01", "technology": "camera-yolo", "status": "offline"},
-        1,
-        True,
-    )
+    assert client.will is not None
+    assert client.will[0] == "alstom/poc/axle-counter/camera-yolo/health"
+    assert client.will[1]["client_id"] == "cam-track-01"
+    assert client.will[1]["sensor_id"] == "cam-track-01"
+    assert client.will[1]["technology"] == "camera-yolo"
+    assert client.will[1]["status"] == "offline"
+    assert client.will[1]["schema_version"] == "1.0"
+    assert client.will[2] == 1
+    assert client.will[3] is True
     assert client.auth == ("alstom-poc", "super-secret")
     assert client.tls_ca == "/etc/ssl/alstom-ca.pem"
 
@@ -1075,6 +1078,58 @@ def test_doctor_checks_all_components_and_reports_verdict(tmp_path: Path) -> Non
         assert json.loads(doctor_to_json(bad_results))["ok"] is False
     finally:
         broker.stop()
+
+
+def test_pydantic_schemas_validate_and_export_asyncapi(tmp_path: Path) -> None:
+    import json
+
+    import yaml
+    from pydantic import ValidationError
+
+    from axle_counter.schemas import MqttPassagePayload, export_schemas
+
+    valid = MqttPassagePayload(
+        sensor_id="els95-track-01",
+        client_id="els95-track-01",
+        technology="magnetic-els95",
+        passage_id="m_001",
+        timestamp_utc="2026-02-22T09:00:00+00:00",  # type: ignore[arg-type]
+        axle_count=16,
+        direction="R->L",
+        backend="els95",
+    )
+    assert valid.axle_count == 16
+    assert valid.technology == "magnetic-els95"
+
+    # Negative axle count and unsupported technology must fail validation
+    with pytest.raises(ValidationError):
+        MqttPassagePayload(
+            sensor_id="cam-01",
+            client_id="cam-01",
+            technology="camera-yolo",
+            passage_id="p_bad",
+            timestamp_utc="2026-02-22T09:00:00+00:00",  # type: ignore[arg-type]
+            axle_count=-1,
+        )
+    with pytest.raises(ValidationError):
+        MqttPassagePayload(
+            sensor_id="cam-01",
+            client_id="cam-01",
+            technology="radar-unknown",  # type: ignore[arg-type]
+            passage_id="p_bad",
+            timestamp_utc="2026-02-22T09:00:00+00:00",  # type: ignore[arg-type]
+            axle_count=4,
+        )
+
+    written = export_schemas(tmp_path / "schemas")
+    assert len(written) == 3
+    passage_schema = json.loads((tmp_path / "schemas" / "passage_event.schema.json").read_text(encoding="utf-8"))
+    assert "axle_count" in passage_schema["properties"]
+    assert "technology" in passage_schema["properties"]
+    asyncapi = yaml.safe_load((tmp_path / "schemas" / "asyncapi.yaml").read_text(encoding="utf-8"))
+    assert asyncapi["asyncapi"] == "3.0.0"
+    assert "passages" in asyncapi["channels"]
+    assert "health" in asyncapi["channels"]
 
 
 

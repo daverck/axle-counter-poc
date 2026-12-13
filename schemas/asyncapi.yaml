@@ -1,0 +1,271 @@
+asyncapi: 3.0.0
+info:
+  title: Alstom POC Axle Counter MQTT API
+  version: 1.0.0
+  description: Technology-agnostic MQTT event contract for cross-checking train axle
+    counts across camera-yolo, magnetic-els95, and Fiber Bragg Grating (FBG) sensors.
+servers:
+  alstomBroker:
+    host: '{brokerHost}:{brokerPort}'
+    protocol: mqtt
+    description: MQTT broker (plain TCP or TLS/MQTTS).
+    variables:
+      brokerHost:
+        default: localhost
+      brokerPort:
+        default: '1883'
+channels:
+  passages:
+    address: alstom/poc/axle-counter/{technology}/passages
+    parameters:
+      technology:
+        description: Sensing technology namespace.
+        enum:
+        - camera-yolo
+        - camera-classical
+        - magnetic-els95
+        - fbg
+    messages:
+      passageEvent:
+        $ref: '#/components/messages/PassageEvent'
+  health:
+    address: alstom/poc/axle-counter/{technology}/health
+    parameters:
+      technology:
+        description: Sensing technology namespace.
+        enum:
+        - camera-yolo
+        - camera-classical
+        - magnetic-els95
+        - fbg
+    messages:
+      healthEvent:
+        $ref: '#/components/messages/HealthEvent'
+operations:
+  publishPassage:
+    action: send
+    channel:
+      $ref: '#/channels/passages'
+    summary: Publish a counted train passage (QoS 1, backed by local SQLite store-and-forward
+      outbox).
+  publishHealth:
+    action: send
+    channel:
+      $ref: '#/channels/health'
+    summary: Publish retained sensor health heartbeat or Last Will & Testament ('offline').
+components:
+  messages:
+    PassageEvent:
+      name: PassageEvent
+      title: Train Passage Axle Count
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/MqttPassagePayload'
+    HealthEvent:
+      name: HealthEvent
+      title: Edge Sensor Health / LWT
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/MqttHealthPayload'
+  schemas:
+    MqttPassagePayload:
+      description: Validated multi-sensor train passage event published over MQTT
+        (QoS 1).
+      properties:
+        schema_version:
+          default: '1.0'
+          description: Event payload schema version.
+          title: Schema Version
+          type: string
+        sensor_id:
+          description: Unique physical sensor / edge box identifier.
+          minLength: 1
+          title: Sensor Id
+          type: string
+        client_id:
+          description: MQTT client identifier (matches sensor_id).
+          minLength: 1
+          title: Client Id
+          type: string
+        technology:
+          default: camera-yolo
+          description: Axle counting sensing technology (camera-yolo, camera-classical,
+            magnetic-els95, or fbg).
+          enum:
+          - camera-yolo
+          - camera-classical
+          - magnetic-els95
+          - fbg
+          title: Technology
+          type: string
+        passage_id:
+          description: Unique passage identifier (e.g. clip stem or sequence ID).
+          minLength: 1
+          title: Passage Id
+          type: string
+        timestamp_utc:
+          description: ISO-8601 UTC timestamp of train arrival/passage.
+          format: date-time
+          title: Timestamp Utc
+          type: string
+        axle_count:
+          description: Total counted axles for this train passage.
+          minimum: 0
+          title: Axle Count
+          type: integer
+        direction:
+          default: UNKNOWN
+          description: Observed travel direction across the counting line.
+          enum:
+          - L->R
+          - R->L
+          - UNKNOWN
+          title: Direction
+          type: string
+        backend:
+          default: yolo
+          description: Counting backend/driver name (e.g. yolo, classical, els95).
+          title: Backend
+          type: string
+        duration_seconds:
+          default: 0.0
+          description: Passage duration in seconds.
+          minimum: 0.0
+          title: Duration Seconds
+          type: number
+        ntp_synced:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          default: null
+          description: Whether edge OS clock was NTP-synchronized.
+          title: Ntp Synced
+        clip_name:
+          default: ''
+          description: Local audit video filename (if camera-based).
+          title: Clip Name
+          type: string
+      required:
+      - sensor_id
+      - client_id
+      - passage_id
+      - timestamp_utc
+      - axle_count
+      title: MqttPassagePayload
+      type: object
+    MqttHealthPayload:
+      additionalProperties: true
+      description: Validated edge sensor health / Last Will & Testament (LWT) payload
+        published over MQTT.
+      properties:
+        schema_version:
+          default: '1.0'
+          description: Health payload schema version.
+          title: Schema Version
+          type: string
+        sensor_id:
+          description: Unique physical sensor / edge box identifier.
+          minLength: 1
+          title: Sensor Id
+          type: string
+        client_id:
+          description: MQTT client identifier.
+          minLength: 1
+          title: Client Id
+          type: string
+        technology:
+          default: camera-yolo
+          description: Axle counting sensing technology.
+          enum:
+          - camera-yolo
+          - camera-classical
+          - magnetic-els95
+          - fbg
+          title: Technology
+          type: string
+        status:
+          description: Current daemon state (running, stopped, error, or LWT offline).
+          enum:
+          - running
+          - stopped
+          - error
+          - offline
+          title: Status
+          type: string
+        started_utc:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: ISO-8601 UTC timestamp when daemon started.
+          title: Started Utc
+        updated_utc:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          description: ISO-8601 UTC timestamp of this heartbeat.
+          title: Updated Utc
+        clips_processed:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: Number of passages processed since startup.
+          title: Clips Processed
+        total_axles:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: Cumulative axles counted since startup.
+          title: Total Axles
+        pruned_files:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          default: null
+          description: Old files pruned by the disk-space guard.
+          title: Pruned Files
+        disk_usage_percent:
+          anyOf:
+          - maximum: 100.0
+            minimum: 0.0
+            type: number
+          - type: 'null'
+          default: null
+          description: Storage usage percentage.
+          title: Disk Usage Percent
+        clock_sync:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          description: OS NTP synchronization metadata.
+          title: Clock Sync
+        mqtt:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          description: MQTT connection & SQLite outbox queue status.
+          title: Mqtt
+        last_passage:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          description: Summary of most recent passage.
+          title: Last Passage
+      required:
+      - sensor_id
+      - client_id
+      - status
+      title: MqttHealthPayload
+      type: object

@@ -164,7 +164,7 @@ class Detection:
 
 @dataclass
 class PassageEvent:
-    """Result of counting axles in a recorded train clip."""
+    """Result of counting axles in a recorded train clip or trackside sensor."""
 
     passage_id: str
     timestamp_utc: str
@@ -175,6 +175,8 @@ class PassageEvent:
     backend: str = "classical"
     duration_seconds: float = 0.0
     notes: str = ""
+    technology: str = "camera-yolo"
+    sensor_id: str = ""
 
 
 @dataclass

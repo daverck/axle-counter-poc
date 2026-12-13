@@ -1,0 +1,179 @@
+{
+  "additionalProperties": true,
+  "description": "Validated edge sensor health / Last Will & Testament (LWT) payload published over MQTT.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "description": "Health payload schema version.",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sensor_id": {
+      "description": "Unique physical sensor / edge box identifier.",
+      "minLength": 1,
+      "title": "Sensor Id",
+      "type": "string"
+    },
+    "client_id": {
+      "description": "MQTT client identifier.",
+      "minLength": 1,
+      "title": "Client Id",
+      "type": "string"
+    },
+    "technology": {
+      "default": "camera-yolo",
+      "description": "Axle counting sensing technology.",
+      "enum": [
+        "camera-yolo",
+        "camera-classical",
+        "magnetic-els95",
+        "fbg"
+      ],
+      "title": "Technology",
+      "type": "string"
+    },
+    "status": {
+      "description": "Current daemon state (running, stopped, error, or LWT offline).",
+      "enum": [
+        "running",
+        "stopped",
+        "error",
+        "offline"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "started_utc": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ISO-8601 UTC timestamp when daemon started.",
+      "title": "Started Utc"
+    },
+    "updated_utc": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "ISO-8601 UTC timestamp of this heartbeat.",
+      "title": "Updated Utc"
+    },
+    "clips_processed": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of passages processed since startup.",
+      "title": "Clips Processed"
+    },
+    "total_axles": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Cumulative axles counted since startup.",
+      "title": "Total Axles"
+    },
+    "pruned_files": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Old files pruned by the disk-space guard.",
+      "title": "Pruned Files"
+    },
+    "disk_usage_percent": {
+      "anyOf": [
+        {
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Storage usage percentage.",
+      "title": "Disk Usage Percent"
+    },
+    "clock_sync": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "OS NTP synchronization metadata.",
+      "title": "Clock Sync"
+    },
+    "mqtt": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "MQTT connection & SQLite outbox queue status.",
+      "title": "Mqtt"
+    },
+    "last_passage": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Summary of most recent passage.",
+      "title": "Last Passage"
+    }
+  },
+  "required": [
+    "sensor_id",
+    "client_id",
+    "status"
+  ],
+  "title": "MqttHealthPayload",
+  "type": "object"
+}

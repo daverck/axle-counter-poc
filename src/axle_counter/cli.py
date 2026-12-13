@@ -15,6 +15,7 @@ from axle_counter.eval import evaluate_clips, format_eval_report, load_ground_tr
 from axle_counter.labeler import build_yolo_split, extract_frames, run_interactive_labeler, run_roi_picker
 from axle_counter.models import AppConfig
 from axle_counter.recorder import RingBufferRecorder
+from axle_counter.schemas import export_schemas
 from axle_counter.synth import generate_demo_suite
 from axle_counter.watch import run_watch
 
@@ -346,6 +347,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("--skip-source", action="store_true", help="Skip opening the video/RTSP source")
     p_doc.add_argument("--json", action="store_true", help="Output JSON instead of human-readable text")
 
+    p_sch = sub.add_parser("export-schemas", help="Export Pydantic JSON Schemas & AsyncAPI 3.0 MQTT contract")
+    p_sch.add_argument("--out-dir", default="schemas", help="Output directory (default: schemas)")
+
     return parser
 
 
@@ -390,6 +394,10 @@ def main(argv: list[str] | None = None) -> None:
             print(format_doctor_report(results))
         if any(r.status == "FAIL" for r in results):
             raise SystemExit(1)
+    elif args.command == "export-schemas":
+        written = export_schemas(args.out_dir)
+        for p in written:
+            print(f"Exported: {p}")
 
 
 if __name__ == "__main__":

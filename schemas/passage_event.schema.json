@@ -1,0 +1,105 @@
+{
+  "description": "Validated multi-sensor train passage event published over MQTT (QoS 1).",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "description": "Event payload schema version.",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sensor_id": {
+      "description": "Unique physical sensor / edge box identifier.",
+      "minLength": 1,
+      "title": "Sensor Id",
+      "type": "string"
+    },
+    "client_id": {
+      "description": "MQTT client identifier (matches sensor_id).",
+      "minLength": 1,
+      "title": "Client Id",
+      "type": "string"
+    },
+    "technology": {
+      "default": "camera-yolo",
+      "description": "Axle counting sensing technology (camera-yolo, camera-classical, magnetic-els95, or fbg).",
+      "enum": [
+        "camera-yolo",
+        "camera-classical",
+        "magnetic-els95",
+        "fbg"
+      ],
+      "title": "Technology",
+      "type": "string"
+    },
+    "passage_id": {
+      "description": "Unique passage identifier (e.g. clip stem or sequence ID).",
+      "minLength": 1,
+      "title": "Passage Id",
+      "type": "string"
+    },
+    "timestamp_utc": {
+      "description": "ISO-8601 UTC timestamp of train arrival/passage.",
+      "format": "date-time",
+      "title": "Timestamp Utc",
+      "type": "string"
+    },
+    "axle_count": {
+      "description": "Total counted axles for this train passage.",
+      "minimum": 0,
+      "title": "Axle Count",
+      "type": "integer"
+    },
+    "direction": {
+      "default": "UNKNOWN",
+      "description": "Observed travel direction across the counting line.",
+      "enum": [
+        "L->R",
+        "R->L",
+        "UNKNOWN"
+      ],
+      "title": "Direction",
+      "type": "string"
+    },
+    "backend": {
+      "default": "yolo",
+      "description": "Counting backend/driver name (e.g. yolo, classical, els95).",
+      "title": "Backend",
+      "type": "string"
+    },
+    "duration_seconds": {
+      "default": 0.0,
+      "description": "Passage duration in seconds.",
+      "minimum": 0.0,
+      "title": "Duration Seconds",
+      "type": "number"
+    },
+    "ntp_synced": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether edge OS clock was NTP-synchronized.",
+      "title": "Ntp Synced"
+    },
+    "clip_name": {
+      "default": "",
+      "description": "Local audit video filename (if camera-based).",
+      "title": "Clip Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sensor_id",
+    "client_id",
+    "passage_id",
+    "timestamp_utc",
+    "axle_count"
+  ],
+  "title": "MqttPassagePayload",
+  "type": "object"
+}

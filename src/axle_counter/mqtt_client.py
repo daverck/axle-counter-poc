@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from axle_counter.models import MqttConfig, PassageEvent
+from axle_counter.schemas import MqttHealthPayload, MqttPassagePayload
 
 
 @dataclass
@@ -118,14 +118,18 @@ class MqttPublisher:
         self._client = factory(config.client_id)
 
         # Configure Last Will & Testament (LWT) so backend detects unexpected power/network loss
-        lwt_payload = json.dumps(
-            {
-                "client_id": config.client_id,
-                "technology": config.technology,
-                "status": "offline",
-            }
+        lwt_model = MqttHealthPayload(
+            sensor_id=config.client_id,
+            client_id=config.client_id,
+            technology=config.technology,  # type: ignore[arg-type]
+            status="offline",
         )
-        self._client.will_set(config.topic_health, payload=lwt_payload, qos=1, retain=True)
+        self._client.will_set(
+            config.topic_health,
+            payload=lwt_model.model_dump_json(exclude_none=True),
+            qos=1,
+            retain=True,
+        )
 
         # Load credentials strictly from environment variables (never hardcoded in config.yaml)
         username = os.environ.get(config.username_env, "").strip() if config.username_env else ""
@@ -182,24 +186,23 @@ class MqttPublisher:
             print(f"[watch/mqtt] Failed to start MQTT loop ({exc}); messages will spool locally.", flush=True)
 
     def publish_passage(self, event: PassageEvent, *, ntp_synced: bool | None = None) -> int:
-        """Persist passage to SQLite outbox and flush immediately if connected. Returns outbox row id."""
-        payload = json.dumps(
-            {
-                "client_id": self.config.client_id,
-                "technology": self.config.technology,
-                "passage_id": event.passage_id,
-                "timestamp_utc": event.timestamp_utc,
-                "axle_count": event.axle_count,
-                "direction": event.direction,
-                "backend": event.backend,
-                "duration_seconds": event.duration_seconds,
-                "ntp_synced": ntp_synced,
-                "clip_name": Path(event.clip_path).name if event.clip_path else "",
-            }
+        """Validate with Pydantic, persist to SQLite outbox, and flush immediately if connected."""
+        model = MqttPassagePayload(
+            sensor_id=event.sensor_id or self.config.client_id,
+            client_id=self.config.client_id,
+            technology=self.config.technology,  # type: ignore[arg-type]
+            passage_id=event.passage_id,
+            timestamp_utc=event.timestamp_utc,  # type: ignore[arg-type]
+            axle_count=event.axle_count,
+            direction=event.direction,  # type: ignore[arg-type]
+            backend=event.backend,
+            duration_seconds=event.duration_seconds,
+            ntp_synced=ntp_synced,
+            clip_name=Path(event.clip_path).name if event.clip_path else "",
         )
         msg_id = self.outbox.enqueue(
             topic=self.config.topic_passages,
-            payload=payload,
+            payload=model.model_dump_json(),
             qos=self.config.qos,
             retain=False,
         )
@@ -235,18 +238,19 @@ class MqttPublisher:
         return flushed
 
     def publish_health(self, health_payload: dict[str, Any], *, retain: bool = True) -> bool:
-        """Publish latest health snapshot directly (not spooled in outbox)."""
+        """Validate with Pydantic and publish latest health snapshot directly (not spooled in outbox)."""
         if self._closed or not self.is_connected:
             return False
-        enriched = {
-            "client_id": self.config.client_id,
-            "technology": self.config.technology,
+        model = MqttHealthPayload(
+            sensor_id=self.config.client_id,
+            client_id=self.config.client_id,
+            technology=self.config.technology,  # type: ignore[arg-type]
             **health_payload,
-        }
+        )
         try:
             info = self._client.publish(
                 self.config.topic_health,
-                payload=json.dumps(enriched),
+                payload=model.model_dump_json(exclude_none=True),
                 qos=self.config.qos,
                 retain=retain,
             )

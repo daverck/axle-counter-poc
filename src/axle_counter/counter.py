@@ -479,6 +479,8 @@ def count_clip(
         debug_video_path=debug_path_str,
         backend=chosen_backend,
         duration_seconds=round(frame_idx / float(fps), 2) if fps > 0 else 0.0,
+        technology="camera-yolo" if chosen_backend == "yolo" else "camera-classical",
+        sensor_id=config.mqtt.client_id,
     )
 
 
@@ -491,6 +493,8 @@ CSV_COLUMNS = [
     "debug_video_path",
     "backend",
     "duration_seconds",
+    "technology",
+    "sensor_id",
 ]
 
 
@@ -514,6 +518,8 @@ def write_passages_csv(events: list[PassageEvent], csv_path: str | Path, append:
                     ev.debug_video_path,
                     ev.backend,
                     ev.duration_seconds,
+                    ev.technology,
+                    ev.sensor_id,
                 ]
             )
     return path
