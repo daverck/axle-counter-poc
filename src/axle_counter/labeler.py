@@ -24,7 +24,11 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def _serve_spa_index(handler: BaseHTTPRequestHandler, standalone_roi: bool = False) -> None:
+def _serve_spa_index(
+    handler: BaseHTTPRequestHandler,
+    standalone_roi: bool = False,
+    field_mode: bool = False,
+) -> None:
     index_path = _STATIC_DIR / "index.html"
     if not index_path.exists():
         msg = b"Studio frontend not built. Run: cd web && npm install && npm run build"
@@ -35,8 +39,13 @@ def _serve_spa_index(handler: BaseHTTPRequestHandler, standalone_roi: bool = Fal
         handler.wfile.write(msg)
         return
     html = index_path.read_text(encoding="utf-8")
+    flags: list[str] = []
     if standalone_roi:
-        html = html.replace("</head>", "<script>window.__STANDALONE_ROI__ = true;</script></head>", 1)
+        flags.append("window.__STANDALONE_ROI__ = true;")
+    if field_mode:
+        flags.append("window.__FIELD_MODE__ = true;")
+    if flags:
+        html = html.replace("</head>", f"<script>{' '.join(flags)}</script></head>", 1)
     body = html.encode("utf-8")
     handler.send_response(200)
     handler.send_header("Content-Type", "text/html; charset=utf-8")
@@ -395,9 +404,19 @@ def create_labeler_server(
     class_name: str = "train_wheel",
     port: int = 8765,
     split_mode: str = "random",
+    host: str = "127.0.0.1",
+    field_mode: bool = False,
 ) -> tuple[HTTPServer, str]:
-    """Create the multi-dataset labeler HTTPServer (returns server, initial_dataset_name)."""
-    datasets, initial_dataset = discover_datasets(target_path, default_class=class_name)
+    """Create the Studio HTTPServer (returns server, initial_dataset_name).
+
+    When field_mode=True (e.g. on a Raspberry Pi), dataset discovery is skipped and
+    only the ROI Picker (/roi) and Audit Report (/audit) tabs are exposed.
+    """
+    if field_mode:
+        datasets: dict[str, DatasetInfo] = {}
+        initial_dataset = ""
+    else:
+        datasets, initial_dataset = discover_datasets(target_path, default_class=class_name)
 
     def _get_split(ds_name: str, split_name: str) -> tuple[DatasetInfo, DatasetSplit]:
         ds = datasets[ds_name]
@@ -438,7 +457,7 @@ def create_labeler_server(
             qs = parse_qs(parsed.query)
 
             if parsed.path in ("/", "/roi", "/audit"):
-                _serve_spa_index(self, standalone_roi=False)
+                _serve_spa_index(self, standalone_roi=False, field_mode=field_mode)
                 return
 
             if parsed.path.startswith("/assets/") and _serve_static_asset(self, parsed.path):
@@ -810,7 +829,7 @@ def create_labeler_server(
 
             self.send_error(404)
 
-    server = HTTPServer(("127.0.0.1", port), _Handler)
+    server = HTTPServer((host, port), _Handler)
     return server, initial_dataset
 
 
@@ -820,21 +839,40 @@ def run_interactive_labeler(
     class_name: str = "train_wheel",
     port: int = 8765,
     split_mode: str = "random",
+    host: str = "127.0.0.1",
+    field_mode: bool = False,
+    no_browser: bool = False,
 ) -> None:
-    """Launch the multi-dataset browser YOLO labeler and open it in the default web browser."""
+    """Launch the Studio HTTP server (full 3-tab mode or headless Raspberry Pi --field-mode)."""
     server, initial_ds = create_labeler_server(
-        dataset_dir, val_ratio=val_ratio, class_name=class_name, port=port, split_mode=split_mode
+        dataset_dir,
+        val_ratio=val_ratio,
+        class_name=class_name,
+        port=port,
+        split_mode=split_mode,
+        host=host,
+        field_mode=field_mode,
     )
-    url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"Axle Counter Studio running at {url} (initial dataset: {initial_ds})", flush=True)
-    print("Tabs: / (Labeler) | /roi (ROI Picker) | /audit (Audit Report). Press Ctrl+C to stop.", flush=True)
-    webbrowser.open(url)
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    default_path = "/audit" if field_mode else "/"
+    url = f"http://{display_host}:{server.server_port}{default_path}"
+    if field_mode:
+        print(f"Axle Counter Studio (Field Mode) listening on http://{host}:{server.server_port}/audit", flush=True)
+        print("Tabs: /roi (ROI Picker) | /audit (Audit Report). Press Ctrl+C to stop.", flush=True)
+    else:
+        print(f"Axle Counter Studio running at {url} (initial dataset: {initial_ds})", flush=True)
+        print("Tabs: / (Labeler) | /roi (ROI Picker) | /audit (Audit Report). Press Ctrl+C to stop.", flush=True)
+    if not no_browser and not field_mode:
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping studio...", flush=True)
     finally:
         server.server_close()
+
+    if field_mode:
+        return
 
     # Auto-build split for raw datasets that have labels
     datasets, _ = discover_datasets(dataset_dir, default_class=class_name)

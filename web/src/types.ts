@@ -85,5 +85,6 @@ export interface ToastState {
 declare global {
   interface Window {
     __STANDALONE_ROI__?: boolean;
+    __FIELD_MODE__?: boolean;
   }
 }

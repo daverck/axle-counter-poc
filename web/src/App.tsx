@@ -6,16 +6,17 @@ import { LabelerPage } from './pages/LabelerPage';
 import { RoiPickerPage } from './pages/RoiPickerPage';
 import type { StudioRoute, ToastState } from './types';
 
-function normalizeRoute(pathname: string): StudioRoute {
+function normalizeRoute(pathname: string, fieldMode: boolean): StudioRoute {
   if (pathname.startsWith('/roi')) return '/roi';
   if (pathname.startsWith('/audit')) return '/audit';
-  return '/';
+  return fieldMode ? '/audit' : '/';
 }
 
 export function App() {
   const standaloneRoi = Boolean(window.__STANDALONE_ROI__);
+  const fieldMode = Boolean(window.__FIELD_MODE__);
   const [route, setRoute] = useState<StudioRoute>(() =>
-    standaloneRoi ? '/roi' : normalizeRoute(window.location.pathname),
+    standaloneRoi ? '/roi' : normalizeRoute(window.location.pathname, fieldMode),
   );
   const [toast, setToast] = useState<ToastState | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -30,12 +31,16 @@ export function App() {
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), []);
 
-  const navigate = useCallback((next: StudioRoute) => {
-    if (window.location.pathname !== next) {
-      window.history.pushState({}, '', next);
-    }
-    setRoute(next);
-  }, []);
+  const navigate = useCallback(
+    (next: StudioRoute) => {
+      const target: StudioRoute = fieldMode && next === '/' ? '/audit' : next;
+      if (window.location.pathname !== target) {
+        window.history.pushState({}, '', target);
+      }
+      setRoute(target);
+    },
+    [fieldMode],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -52,19 +57,19 @@ export function App() {
 
   useEffect(() => {
     if (standaloneRoi) return;
-    const onPopState = () => setRoute(normalizeRoute(window.location.pathname));
+    const onPopState = () => setRoute(normalizeRoute(window.location.pathname, fieldMode));
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [standaloneRoi]);
+  }, [standaloneRoi, fieldMode]);
 
   return (
     <>
       {standaloneRoi ? (
         <RoiPickerPage onNavigate={navigate} standalone onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/roi' ? (
-        <RoiPickerPage onNavigate={navigate} onToast={showToast} onOpenShortcuts={openShortcuts} />
-      ) : route === '/audit' ? (
-        <AuditReportPage onNavigate={navigate} onOpenShortcuts={openShortcuts} />
+        <RoiPickerPage onNavigate={navigate} fieldMode={fieldMode} onToast={showToast} onOpenShortcuts={openShortcuts} />
+      ) : route === '/audit' || fieldMode ? (
+        <AuditReportPage onNavigate={navigate} fieldMode={fieldMode} onOpenShortcuts={openShortcuts} />
       ) : (
         <LabelerPage onNavigate={navigate} onToast={showToast} onOpenShortcuts={openShortcuts} />
       )}

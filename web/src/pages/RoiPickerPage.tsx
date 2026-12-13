@@ -6,6 +6,7 @@ import type { RoiMeta, RoiNormalized, StudioRoute } from '../types';
 interface RoiPickerPageProps {
   onNavigate: (route: StudioRoute) => void;
   standalone?: boolean;
+  fieldMode?: boolean;
   onToast: (message: string, color?: string) => void;
   onOpenShortcuts: () => void;
 }
@@ -51,7 +52,13 @@ function getPixelRoiHandles(r: PixelRoi) {
   };
 }
 
-export function RoiPickerPage({ onNavigate, standalone = false, onToast, onOpenShortcuts }: RoiPickerPageProps) {
+export function RoiPickerPage({
+  onNavigate,
+  standalone = false,
+  fieldMode = false,
+  onToast,
+  onOpenShortcuts,
+}: RoiPickerPageProps) {
   const studioMode = !standalone;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -378,6 +385,7 @@ export function RoiPickerPage({ onNavigate, standalone = false, onToast, onOpenS
         activeRoute="/roi"
         onNavigate={onNavigate}
         showNav={studioMode}
+        fieldMode={fieldMode}
         onOpenShortcuts={onOpenShortcuts}
         rightSlot={
           <>

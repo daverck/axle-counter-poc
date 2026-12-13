@@ -985,6 +985,36 @@ def test_mqtt_real_tcp_end_to_end_and_reconnect_flush(tmp_path: Path) -> None:
         broker.stop()
 
 
+def test_studio_field_mode_starts_without_datasets_and_injects_flag(tmp_path: Path) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, build_opener
+
+    opener = build_opener(ProxyHandler({}))
+    # Must start cleanly even when target_path does not exist (Raspberry Pi field box)
+    server, initial_ds = create_labeler_server(tmp_path / "no_datasets_here", port=0, field_mode=True)
+    assert initial_ds == ""
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with opener.open(f"{base}/") as r:
+            html = r.read()
+            assert r.status == 200
+            assert b"window.__FIELD_MODE__ = true;" in html
+        with opener.open(f"{base}/api/health") as r:
+            health = json.loads(r.read().decode("utf-8"))
+            assert "exists" in health
+        with opener.open(f"{base}/api/roi/clips") as r:
+            clips = json.loads(r.read().decode("utf-8"))
+            assert "clips" in clips
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 
 
 

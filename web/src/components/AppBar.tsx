@@ -5,6 +5,7 @@ interface AppBarProps {
   activeRoute: StudioRoute;
   onNavigate: (route: StudioRoute) => void;
   showNav?: boolean;
+  fieldMode?: boolean;
   onOpenShortcuts?: () => void;
   rightSlot?: ReactNode;
 }
@@ -15,7 +16,15 @@ const TABS: { route: StudioRoute; label: string }[] = [
   { route: '/audit', label: 'Audit Report' },
 ];
 
-export function AppBar({ activeRoute, onNavigate, showNav = true, onOpenShortcuts, rightSlot }: AppBarProps) {
+export function AppBar({
+  activeRoute,
+  onNavigate,
+  showNav = true,
+  fieldMode = false,
+  onOpenShortcuts,
+  rightSlot,
+}: AppBarProps) {
+  const visibleTabs = fieldMode ? TABS.filter((t) => t.route !== '/') : TABS;
   return (
     <header className="appbar">
       <h1 className="brand">
@@ -24,7 +33,7 @@ export function AppBar({ activeRoute, onNavigate, showNav = true, onOpenShortcut
       </h1>
       {showNav && (
         <nav className="toggle-group" aria-label="Studio Views">
-          {TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const isActive = activeRoute === tab.route;
             return (
               <a

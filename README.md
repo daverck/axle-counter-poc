@@ -53,6 +53,9 @@ uv run axle-counter synth --out-dir output/synth --export-yolo-dataset
 # Launch the 3-tab Studio (Labeler | ROI Picker | Audit Report)
 uv run axle-counter studio datasets/eu_trains
 
+# Launch headless Raspberry Pi Field Mode (ROI Picker | Audit Report only, no datasets/ needed)
+uv run axle-counter studio --field-mode --host 0.0.0.0
+
 # Standalone ROI Picker on a specific clip (saves to config.yaml)
 uv run axle-counter roi-picker output/clips/4b079767-53ab-4330-9be2-8e6dbf0801ba.mp4
 

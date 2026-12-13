@@ -189,6 +189,9 @@ def _cmd_label(args: argparse.Namespace) -> None:
             class_name=args.class_name,
             port=args.port,
             split_mode=args.split_mode,
+            host=args.host,
+            field_mode=args.field_mode,
+            no_browser=args.no_browser,
         )
 
 
@@ -315,7 +318,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Train/val split strategy: random, block (contiguous per video), or group (whole videos)",
     )
     p_lbl.add_argument("--class-name", default="train_wheel")
+    p_lbl.add_argument("--host", default="127.0.0.1", help="Bind address (use 0.0.0.0 on a Raspberry Pi for LAN access)")
     p_lbl.add_argument("--port", type=int, default=8765)
+    p_lbl.add_argument(
+        "--field-mode",
+        action="store_true",
+        help="Raspberry Pi / field mode: skip datasets, hide Labeler tab, open directly to /audit",
+    )
+    p_lbl.add_argument("--no-browser", action="store_true", help="Do not auto-open a local browser window")
     p_lbl.add_argument("--split-only", action="store_true", help="Skip browser UI and rebuild train/valid split + data.yaml")
 
     p_roi = sub.add_parser("roi-picker", help="Launch browser UI to pick wheel ROI and counting line")
