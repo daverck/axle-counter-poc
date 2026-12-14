@@ -71,22 +71,6 @@ export function RoiPickerPage({
   const [loadingMsg, setLoadingMsg] = useState('Loading ROI Picker...');
   const [coordsText, setCoordsText] = useState('');
 
-  // Camera / RTSP setup state
-  const [camUri, setCamUri] = useState('');
-  const [camUser, setCamUser] = useState('');
-  const [camPass, setCamPass] = useState('');
-  const [camHasPass, setCamHasPass] = useState(false);
-  const [camFps, setCamFps] = useState('30');
-  const [camReconnect, setCamReconnect] = useState('2');
-  const [camRedacted, setCamRedacted] = useState('');
-  const [camOrigin, setCamOrigin] = useState('config.yaml');
-  const [camTesting, setCamTesting] = useState(false);
-  const [camTestResult, setCamTestResult] = useState<{
-    ok: boolean;
-    message: string;
-    snapshot?: string;
-  } | null>(null);
-
   const metaRef = useRef<RoiMeta>(DEFAULT_META);
   const roiRef = useRef<PixelRoi>({ x1: 64, y1: 324, x2: 1216, y2: 540 });
   const lineXRef = useRef<number>(640);
@@ -245,24 +229,12 @@ export function RoiPickerPage({
     void (async () => {
       if (studioMode) {
         try {
-          const [clipsRes, camRes] = await Promise.all([fetch('/api/roi/clips'), fetch('/api/camera/config')]);
-          const data = await clipsRes.json();
+          const res = await fetch('/api/roi/clips');
+          const data = await res.json();
           const list: string[] = data.clips || [];
           setClips(list);
           const first = list[0] || '';
           setSelectedVideo(first);
-
-          if (camRes.ok) {
-            const c = await camRes.json();
-            setCamUri(c.uri || '');
-            setCamUser(c.username || '');
-            setCamHasPass(Boolean(c.has_password));
-            setCamFps(String(c.fps ?? 30));
-            setCamReconnect(String(c.reconnect_delay_seconds ?? 2));
-            setCamRedacted(c.redacted_uri || c.uri || '');
-            setCamOrigin(c.source_origin || 'config.yaml');
-          }
-
           await loadVideoMeta(first);
         } catch {
           setLoading(false);
@@ -273,66 +245,6 @@ export function RoiPickerPage({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studioMode]);
-
-  const testCamera = useCallback(async () => {
-    if (!camUri.trim()) return;
-    setCamTesting(true);
-    setCamTestResult(null);
-    try {
-      const res = await fetch('/api/camera/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uri: camUri.trim(),
-          username: camUser.trim(),
-          password: camPass,
-          fps: parseFloat(camFps) || 30,
-          reconnect_delay_seconds: parseFloat(camReconnect) || 2,
-        }),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        setCamTestResult({
-          ok: true,
-          message: `Connected: ${data.redacted_uri} (${data.width}×${data.height}, ${data.fps} FPS)`,
-          snapshot: data.snapshot_data_url,
-        });
-      } else {
-        setCamTestResult({ ok: false, message: data.error || 'Camera connection failed' });
-      }
-    } catch (e) {
-      setCamTestResult({ ok: false, message: String(e) });
-    } finally {
-      setCamTesting(false);
-    }
-  }, [camFps, camPass, camReconnect, camUri, camUser]);
-
-  const saveCamera = useCallback(async () => {
-    if (!camUri.trim()) return;
-    const res = await fetch('/api/camera/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        uri: camUri.trim(),
-        username: camUser.trim(),
-        password: camPass,
-        fps: parseFloat(camFps) || 30,
-        reconnect_delay_seconds: parseFloat(camReconnect) || 2,
-      }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      setCamRedacted(data.redacted_uri);
-      setCamOrigin(data.saved_to);
-      if (camPass) {
-        setCamHasPass(true);
-        setCamPass('');
-      }
-      onToast(`Saved camera (${data.redacted_uri}) -> ${data.saved_to}`);
-    } else {
-      onToast(data.error || 'Failed to save camera config', '#b91c1c');
-    }
-  }, [camFps, camPass, camReconnect, camUri, camUser, onToast]);
 
   const saveRoi = useCallback(async () => {
     const payload = normalizedRoi();
@@ -527,90 +439,6 @@ export function RoiPickerPage({
           Frame {frameIdx} / {Math.max(0, meta.total_frames - 1)}
         </span>
       </div>
-
-      {studioMode && (
-        <details className="info-banner">
-          <summary>
-            Camera / RTSP Setup {camRedacted ? `— ${camRedacted} (${camOrigin})` : ''}
-          </summary>
-          <div className="cam-form-grid">
-            <div className="field" style={{ flex: '2 1 260px' }}>
-              <label htmlFor="camUriInput">RTSP URL / Webcam / Video Source</label>
-              <input
-                id="camUriInput"
-                type="text"
-                placeholder="rtsp://192.168.1.50:554/stream1"
-                value={camUri}
-                onChange={(e) => setCamUri(e.target.value)}
-              />
-            </div>
-            <div className="field" style={{ flex: '1 1 120px' }}>
-              <label htmlFor="camUserInput">RTSP Username</label>
-              <input
-                id="camUserInput"
-                type="text"
-                autoComplete="username"
-                placeholder="admin"
-                value={camUser}
-                onChange={(e) => setCamUser(e.target.value)}
-              />
-            </div>
-            <div className="field" style={{ flex: '1 1 140px' }}>
-              <label htmlFor="camPassInput">RTSP Password (saved in .env.field)</label>
-              <input
-                id="camPassInput"
-                type="password"
-                autoComplete="current-password"
-                placeholder={camHasPass ? '•••••••• (keep existing)' : 'password'}
-                value={camPass}
-                onChange={(e) => setCamPass(e.target.value)}
-              />
-            </div>
-            <div className="field" style={{ width: 76 }}>
-              <label htmlFor="camFpsInput">FPS</label>
-              <input
-                id="camFpsInput"
-                type="number"
-                min={1}
-                max={240}
-                value={camFps}
-                onChange={(e) => setCamFps(e.target.value)}
-              />
-            </div>
-            <div className="field" style={{ width: 96 }}>
-              <label htmlFor="camRecInput">Reconnect (s)</label>
-              <input
-                id="camRecInput"
-                type="number"
-                min={0.5}
-                max={60}
-                step={0.5}
-                value={camReconnect}
-                onChange={(e) => setCamReconnect(e.target.value)}
-              />
-            </div>
-            <button type="button" className="primary" disabled={camTesting} onClick={() => void testCamera()}>
-              {camTesting ? 'Testing...' : 'Test & Snapshot'}
-            </button>
-            <button type="button" className="success" onClick={() => void saveCamera()}>
-              Save Camera
-            </button>
-          </div>
-          {camTestResult && (
-            <div className="cam-preview">
-              {camTestResult.snapshot && (
-                <img src={camTestResult.snapshot} alt="Live camera test snapshot" />
-              )}
-              <div>
-                <span className={`pill ${camTestResult.ok ? 'p-ok' : 'p-err'}`}>
-                  {camTestResult.ok ? 'OK' : 'FAILED'}
-                </span>{' '}
-                <span>{camTestResult.message}</span>
-              </div>
-            </div>
-          )}
-        </details>
-      )}
 
       <details className="info-banner">
         <summary>Guide: What is ROI &amp; how should I set the boundaries?</summary>

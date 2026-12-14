@@ -17,6 +17,29 @@ interface GroundTruthEntry {
   roi?: RoiNormalized;
 }
 
+interface EvalClipResult {
+  name: string;
+  path: string;
+  status: string;
+  expected_axles: number | null;
+  predicted_axles: number | null;
+  error: number | null;
+  expected_direction: string | null;
+  predicted_direction: string | null;
+  elapsed_seconds: number;
+}
+
+interface EvalSummary {
+  total_entries: number;
+  evaluated: number;
+  exact_matches: number;
+  exact_rate_percent: number;
+  mae: number;
+  total_expected_axles: number;
+  total_predicted_axles: number;
+  results: EvalClipResult[];
+}
+
 export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: GroundTruthPageProps) {
   const [clips, setClips] = useState<string[]>([]);
   const [selectedVideo, setSelectedVideo] = useState('');
@@ -34,6 +57,12 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
   const [videoWidth, setVideoWidth] = useState<number>(1280);
   const [hysteresisPx, setHysteresisPx] = useState<number>(16);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  // 1-Click Eval Benchmark state
+  const [evalWeights, setEvalWeights] = useState('models/eu_wheel_v2.pt');
+  const [evalRunning, setEvalRunning] = useState(false);
+  const [evalStage, setEvalStage] = useState('');
+  const [evalSummary, setEvalSummary] = useState<EvalSummary | null>(null);
 
   const loadClipContext = useCallback(async (clipPath: string, map: Record<string, GroundTruthEntry>) => {
     const entry = map[clipPath];
@@ -152,10 +181,48 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
     };
   }, [saveGroundTruth]);
 
+  const runEvalBenchmark = useCallback(async () => {
+    setEvalRunning(true);
+    setEvalStage(`Starting eval with ${evalWeights}...`);
+    try {
+      const startRes = await fetch('/api/eval/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ weights: evalWeights.trim() || 'models/eu_wheel_v2.pt' }),
+      });
+      const startData = await startRes.json();
+      if (!startData.ok || !startData.job_id) {
+        onToast(startData.error || 'Failed to start eval benchmark', '#b91c1c');
+        setEvalRunning(false);
+        return;
+      }
+      const jobId: string = startData.job_id;
+      while (true) {
+        const stRes = await fetch(`/api/eval/status?job_id=${encodeURIComponent(jobId)}`);
+        const st = await stRes.json();
+        setEvalStage(st.stage || 'Evaluating clips...');
+        if (st.status === 'done') {
+          setEvalSummary(st.summary || null);
+          onToast(st.stage || 'Eval benchmark complete');
+          break;
+        }
+        if (st.status === 'error' || !st.ok) {
+          onToast(st.error || 'Eval benchmark failed', '#b91c1c');
+          break;
+        }
+        await new Promise((r) => window.setTimeout(r, 800));
+      }
+    } catch (e) {
+      onToast(String(e), '#b91c1c');
+    } finally {
+      setEvalRunning(false);
+    }
+  }, [evalWeights, onToast]);
+
   const countedTotal = Object.values(gtByPath).filter((e) => e.enabled && e.expected_axles !== null).length;
 
   return (
-    <div className="studio-shell">
+    <div className="studio-shell scrollable">
       <AppBar
         activeRoute="/ground-truth"
         onNavigate={onNavigate}
@@ -368,6 +435,109 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
           <div style={{ color: '#9aa7b8' }}>No MP4 clips found in output/clips/.</div>
         )}
       </main>
+
+      <section className="eval-panel" aria-labelledby="evalHeading">
+        <div className="settings-card-hdr" style={{ marginBottom: 10 }}>
+          <div>
+            <h2 id="evalHeading" style={{ margin: 0, fontSize: 15 }}>
+              1-Click Eval Benchmark (<code>axle-counter eval</code>)
+            </h2>
+            <p className="settings-sub">
+              Runs YOLO + ByteTrack on all enabled clips in <code>ground_truth_clips.yaml</code> and compares against
+              your hand-counted axles.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <label htmlFor="evalWeightsInput" style={{ fontSize: 12, color: '#9aa7b8' }}>
+              Weights
+            </label>
+            <input
+              id="evalWeightsInput"
+              type="text"
+              value={evalWeights}
+              onChange={(e) => setEvalWeights(e.target.value)}
+              size={24}
+            />
+            <button
+              type="button"
+              className="primary"
+              disabled={evalRunning}
+              onClick={() => void runEvalBenchmark()}
+            >
+              {evalRunning ? 'Evaluating...' : 'Run Eval Benchmark'}
+            </button>
+          </div>
+        </div>
+
+        {evalStage && (
+          <div style={{ fontSize: 12.5, color: '#38bdf8', marginBottom: 10 }}>
+            {evalStage}
+            {evalSummary && (
+              <>
+                {' '}
+                &nbsp;|&nbsp; <b>MAE:</b> {evalSummary.mae.toFixed(2)} &nbsp;|&nbsp; <b>Total Axles:</b>{' '}
+                {evalSummary.total_predicted_axles} / {evalSummary.total_expected_axles}
+              </>
+            )}
+          </div>
+        )}
+
+        {evalSummary && evalSummary.results.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th>Clip</th>
+                <th>Status</th>
+                <th>Expected</th>
+                <th>Predicted</th>
+                <th>Δ</th>
+                <th>Direction</th>
+                <th>Time (s)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {evalSummary.results.map((r) => {
+                const pillCls =
+                  r.status === 'EXACT'
+                    ? 'p-ok'
+                    : r.status === 'MISMATCH'
+                      ? 'p-err'
+                      : r.status === 'MISSING'
+                        ? 'p-warn'
+                        : 'p-muted';
+                return (
+                  <tr key={r.name}>
+                    <td>
+                      <b>{r.name}</b>
+                    </td>
+                    <td>
+                      <span className={`pill ${pillCls}`}>{r.status}</span>
+                    </td>
+                    <td>{r.expected_axles ?? '-'}</td>
+                    <td>{r.predicted_axles ?? '-'}</td>
+                    <td>
+                      {r.error === null ? (
+                        '-'
+                      ) : r.error === 0 ? (
+                        <span style={{ color: '#86efac', fontWeight: 600 }}>0</span>
+                      ) : (
+                        <span className="pill p-err">{r.error > 0 ? `+${r.error}` : String(r.error)}</span>
+                      )}
+                    </td>
+                    <td>
+                      {r.predicted_direction || '-'}
+                      {r.expected_direction && r.predicted_direction && r.expected_direction !== r.predicted_direction
+                        ? ` (exp ${r.expected_direction})`
+                        : ''}
+                    </td>
+                    <td>{r.elapsed_seconds.toFixed(1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </section>
 
       <footer className="studio-footer">
         <div>

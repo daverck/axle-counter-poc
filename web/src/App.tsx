@@ -5,11 +5,13 @@ import { AuditReportPage } from './pages/AuditReportPage';
 import { GroundTruthPage } from './pages/GroundTruthPage';
 import { LabelerPage } from './pages/LabelerPage';
 import { RoiPickerPage } from './pages/RoiPickerPage';
+import { SettingsPage } from './pages/SettingsPage';
 import type { StudioRoute, ToastState } from './types';
 
 function normalizeRoute(pathname: string, fieldMode: boolean): StudioRoute {
   if (pathname.startsWith('/roi')) return '/roi';
   if (pathname.startsWith('/audit')) return '/audit';
+  if (pathname.startsWith('/settings')) return '/settings';
   if (pathname.startsWith('/ground-truth') && !fieldMode) return '/ground-truth';
   return fieldMode ? '/audit' : '/';
 }
@@ -70,6 +72,8 @@ export function App() {
         <RoiPickerPage onNavigate={navigate} standalone onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/roi' ? (
         <RoiPickerPage onNavigate={navigate} fieldMode={fieldMode} onToast={showToast} onOpenShortcuts={openShortcuts} />
+      ) : route === '/settings' ? (
+        <SettingsPage onNavigate={navigate} fieldMode={fieldMode} onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/ground-truth' && !fieldMode ? (
         <GroundTruthPage onNavigate={navigate} onToast={showToast} onOpenShortcuts={openShortcuts} />
       ) : route === '/audit' || fieldMode ? (

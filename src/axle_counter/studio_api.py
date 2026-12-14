@@ -25,10 +25,14 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from axle_counter.compare import compare_csvs
-from axle_counter.models import AppConfig, redact_uri_credentials
+from axle_counter.doctor import run_doctor
+from axle_counter.eval import evaluate_clips, load_ground_truth
+from axle_counter.models import AppConfig, _read_env_field_value, redact_uri_credentials
 from axle_counter.schemas import (
     CameraConfigRequest,
+    EvalRunRequest,
     HealthApiResponse,
+    MqttSettingsRequest,
     SaveGroundTruthRequest,
     SaveLabelsRequest,
     SaveRoiRequest,
@@ -331,6 +335,7 @@ def create_studio_app(
     @app.get("/roi", include_in_schema=False)
     @app.get("/ground-truth", include_in_schema=False)
     @app.get("/audit", include_in_schema=False)
+    @app.get("/settings", include_in_schema=False)
     def spa_index() -> Response:
         return _render_spa_html(standalone_roi=False, field_mode=field_mode)
 
@@ -530,6 +535,188 @@ def create_studio_app(
             }
         finally:
             cap.release()
+
+    # --- Pre-Flight Doctor & MQTT Configuration Endpoints ---
+
+    @app.get("/api/doctor", tags=["Settings & Diagnostics"])
+    def api_doctor(
+        skip_source: bool = Query(default=False),
+        backend: str | None = Query(default=None),
+        weights: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Run on-site pre-flight checks (ROI, RTSP, YOLO weights, NTP, disk, MQTT)."""
+        cfg = AppConfig.from_yaml("config.yaml")
+        results = run_doctor(cfg, backend=backend, weights=weights, skip_source=skip_source)
+        fails = sum(1 for r in results if r.status == "FAIL")
+        warns = sum(1 for r in results if r.status == "WARN")
+        verdict = (
+            f"NOT READY ({fails} failed, {warns} warning(s))"
+            if fails
+            else (f"READY WITH WARNINGS ({warns} warning(s))" if warns else "READY FOR FIELD DEPLOYMENT")
+        )
+        return {
+            "ok": fails == 0,
+            "verdict": verdict,
+            "checks": [{"name": r.name, "status": r.status, "detail": r.detail} for r in results],
+        }
+
+    @app.get("/api/mqtt/config", tags=["Settings & Diagnostics"])
+    def get_mqtt_config() -> dict[str, Any]:
+        """Return MQTT broker configuration (password never exposed)."""
+        cfg = AppConfig.from_yaml("config.yaml").mqtt
+        user = os.environ.get(cfg.username_env, "").strip() or _read_env_field_value(cfg.username_env)
+        has_pwd = bool(os.environ.get(cfg.password_env, "") or _read_env_field_value(cfg.password_env))
+        return {
+            "enabled": cfg.enabled,
+            "broker_host": cfg.broker_host,
+            "broker_port": cfg.broker_port,
+            "client_id": cfg.client_id,
+            "technology": cfg.technology,
+            "topic_passages": cfg.topic_passages,
+            "topic_health": cfg.topic_health,
+            "publish_zero_axle": cfg.publish_zero_axle,
+            "tls_enabled": cfg.tls_enabled,
+            "tls_ca_certs": cfg.tls_ca_certs,
+            "username": user,
+            "has_password": has_pwd,
+        }
+
+    @app.post("/api/mqtt/save", tags=["Settings & Diagnostics"])
+    def save_mqtt_config(payload: MqttSettingsRequest) -> dict[str, Any]:
+        """Save MQTT settings to config.yaml and credentials safely to gitignored .env.field."""
+        cfg_p = Path("config.yaml")
+        raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+        raw = raw or {}
+        mqtt_cfg = dict(raw.get("mqtt") or {})
+        user_env = str(mqtt_cfg.get("username_env") or "AXLE_MQTT_USERNAME")
+        pwd_env = str(mqtt_cfg.get("password_env") or "AXLE_MQTT_PASSWORD")
+
+        mqtt_cfg.update(
+            {
+                "enabled": payload.enabled,
+                "broker_host": payload.broker_host.strip(),
+                "broker_port": int(payload.broker_port),
+                "client_id": payload.client_id.strip(),
+                "technology": payload.technology,
+                "topic_passages": payload.topic_passages.strip(),
+                "topic_health": payload.topic_health.strip(),
+                "publish_zero_axle": payload.publish_zero_axle,
+                "tls_enabled": payload.tls_enabled,
+                "tls_ca_certs": payload.tls_ca_certs.strip(),
+                "username_env": user_env,
+                "password_env": pwd_env,
+            }
+        )
+        raw["mqtt"] = mqtt_cfg
+        cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+
+        if payload.username.strip():
+            _write_env_field_key(user_env, payload.username.strip())
+            os.environ[user_env] = payload.username.strip()
+        else:
+            _write_env_field_key(user_env, None)
+            os.environ.pop(user_env, None)
+
+        if payload.password != "":
+            _write_env_field_key(pwd_env, payload.password)
+            os.environ[pwd_env] = payload.password
+
+        return {"ok": True, "config_path": str(cfg_p), "broker": f"{payload.broker_host}:{payload.broker_port}"}
+
+    @app.post("/api/mqtt/test", tags=["Settings & Diagnostics"])
+    def test_mqtt_broker(payload: MqttSettingsRequest) -> dict[str, Any]:
+        """Test TCP reachability to the configured MQTT broker host & port."""
+        if payload.tls_enabled and payload.tls_ca_certs.strip() and not Path(payload.tls_ca_certs.strip()).exists():
+            return {"ok": False, "error": f"TLS CA cert file not found: {payload.tls_ca_certs}"}
+        try:
+            with socket.create_connection((payload.broker_host.strip(), int(payload.broker_port)), timeout=3.0):
+                pass
+        except OSError as exc:
+            return {"ok": False, "error": f"Cannot reach {payload.broker_host}:{payload.broker_port} ({exc})"}
+        return {
+            "ok": True,
+            "message": f"TCP reachable at {payload.broker_host}:{payload.broker_port} ({'TLS' if payload.tls_enabled else 'plain TCP'})",
+        }
+
+    # --- Eval Benchmark Endpoints ---
+    eval_jobs: dict[str, dict[str, Any]] = {}
+    latest_eval_job_id: str = ""
+
+    @app.post("/api/eval/start", tags=["Ground Truth"])
+    def start_eval_job(payload: EvalRunRequest) -> Response:
+        """Run axle-counter eval on all enabled clips in ground_truth_clips.yaml in a background thread."""
+        nonlocal latest_eval_job_id
+        manifest_p = Path(payload.manifest)
+        if not manifest_p.exists():
+            return JSONResponse({"ok": False, "error": f"Manifest not found: {manifest_p}"}, status_code=400)
+        if latest_eval_job_id and eval_jobs.get(latest_eval_job_id, {}).get("status") == "running":
+            return JSONResponse(
+                {"ok": False, "error": "An eval job is already running", "job_id": latest_eval_job_id},
+                status_code=409,
+            )
+
+        job_id = uuid.uuid4().hex[:12]
+        job: dict[str, Any] = {
+            "ok": True,
+            "job_id": job_id,
+            "status": "running",
+            "stage": f"Evaluating enabled clips with {payload.weights}...",
+            "summary": None,
+        }
+        eval_jobs[job_id] = job
+        latest_eval_job_id = job_id
+
+        def _run_eval() -> None:
+            try:
+                cfg = AppConfig.from_yaml("config.yaml")
+                cfg.counter.backend = payload.backend
+                cfg.counter.yolo.weights = payload.weights
+                cfg.counter.yolo.tracker = payload.tracker
+                cfg.counter.yolo.confidence = payload.conf
+                entries = load_ground_truth(manifest_p)
+                summary = evaluate_clips(entries, config=cfg, backend=payload.backend, save_debug_video=False)
+                job.update(
+                    {
+                        "status": "done",
+                        "stage": f"Evaluated {summary.evaluated} clip(s) — Exact: {summary.exact_matches}/{summary.evaluated} ({summary.exact_rate_percent:.1f}%)",
+                        "summary": {
+                            "total_entries": summary.total_entries,
+                            "evaluated": summary.evaluated,
+                            "exact_matches": summary.exact_matches,
+                            "exact_rate_percent": summary.exact_rate_percent,
+                            "mae": summary.mae,
+                            "total_expected_axles": summary.total_expected_axles,
+                            "total_predicted_axles": summary.total_predicted_axles,
+                            "results": [
+                                {
+                                    "name": r.name,
+                                    "path": r.path,
+                                    "status": r.status,
+                                    "expected_axles": r.expected_axles,
+                                    "predicted_axles": r.predicted_axles,
+                                    "error": r.error,
+                                    "expected_direction": r.expected_direction,
+                                    "predicted_direction": r.predicted_direction,
+                                    "elapsed_seconds": r.elapsed_seconds,
+                                }
+                                for r in summary.results
+                            ],
+                        },
+                    }
+                )
+            except Exception as exc:
+                job.update({"ok": False, "status": "error", "error": str(exc), "stage": "Eval failed"})
+
+        threading.Thread(target=_run_eval, name=f"axle-eval-{job_id}", daemon=True).start()
+        return JSONResponse({"ok": True, "job_id": job_id})
+
+    @app.get("/api/eval/status", tags=["Ground Truth"])
+    def get_eval_status(job_id: str = Query(default="")) -> Response:
+        """Poll status and results of a ground-truth eval benchmark job."""
+        target_id = job_id or latest_eval_job_id
+        if not target_id or target_id not in eval_jobs:
+            return JSONResponse({"ok": True, "status": "idle", "stage": "", "summary": None})
+        return JSONResponse(eval_jobs[target_id])
 
     # --- ROI Picker Endpoints ---
 

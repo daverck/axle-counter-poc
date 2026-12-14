@@ -1365,6 +1365,68 @@ def test_studio_camera_config_save_redacts_password_and_tests_snapshot(
         thread.join(timeout=3)
 
 
+def test_studio_settings_doctor_mqtt_and_eval_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AXLE_MQTT_USERNAME", raising=False)
+    monkeypatch.delenv("AXLE_MQTT_PASSWORD", raising=False)
+    (tmp_path / "config.yaml").write_text("source:\n  uri: output/synth/train_01.mp4\n", encoding="utf-8")
+
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(tmp_path / "no_ds", port=0, field_mode=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # 1. /api/doctor returns structured checks
+        with opener.open(f"{base}/api/doctor?skip_source=true") as r:
+            doc = json.loads(r.read().decode("utf-8"))
+        assert "verdict" in doc and len(doc["checks"]) == 6
+
+        # 2. /api/mqtt/save stores password only in .env.field and /api/mqtt/config redacts it
+        mqtt_body = json.dumps(
+            {
+                "enabled": True,
+                "broker_host": "mqtt.alstom.local",
+                "broker_port": 8883,
+                "client_id": "cam-01",
+                "technology": "camera-yolo",
+                "topic_passages": "alstom/poc/axle-counter/camera-yolo/passages",
+                "topic_health": "alstom/poc/axle-counter/camera-yolo/health",
+                "tls_enabled": True,
+                "username": "poc_user",
+                "password": "MqttSecretValue",
+            }
+        ).encode("utf-8")
+        req = Request(f"{base}/api/mqtt/save", data=mqtt_body, headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req) as r:
+            saved = json.loads(r.read().decode("utf-8"))
+        assert saved["ok"] is True
+        assert "MqttSecretValue" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        assert "AXLE_MQTT_PASSWORD=MqttSecretValue" in (tmp_path / ".env.field").read_text(encoding="utf-8")
+
+        with opener.open(f"{base}/api/mqtt/config") as r:
+            mcfg = json.loads(r.read().decode("utf-8"))
+        assert mcfg["username"] == "poc_user"
+        assert mcfg["has_password"] is True
+        assert "MqttSecretValue" not in json.dumps(mcfg)
+
+        # 3. /api/eval/status returns idle cleanly before any run
+        with opener.open(f"{base}/api/eval/status") as r:
+            ev = json.loads(r.read().decode("utf-8"))
+        assert ev["status"] == "idle"
+    finally:
+        monkeypatch.delenv("AXLE_MQTT_USERNAME", raising=False)
+        monkeypatch.delenv("AXLE_MQTT_PASSWORD", raising=False)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 
 
 

@@ -15,6 +15,7 @@ const TABS: { route: StudioRoute; label: string }[] = [
   { route: '/roi', label: 'ROI Picker' },
   { route: '/ground-truth', label: 'Ground Truth' },
   { route: '/audit', label: 'Audit Report' },
+  { route: '/settings', label: 'Settings' },
 ];
 
 export function AppBar({
@@ -25,7 +26,9 @@ export function AppBar({
   onOpenShortcuts,
   rightSlot,
 }: AppBarProps) {
-  const visibleTabs = fieldMode ? TABS.filter((t) => t.route === '/roi' || t.route === '/audit') : TABS;
+  const visibleTabs = fieldMode
+    ? TABS.filter((t) => t.route === '/roi' || t.route === '/audit' || t.route === '/settings')
+    : TABS;
   return (
     <header className="appbar">
       <h1 className="brand">

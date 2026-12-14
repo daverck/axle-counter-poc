@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from axle_counter.models import MqttConfig, PassageEvent
+from axle_counter.models import MqttConfig, PassageEvent, _read_env_field_value
 from axle_counter.schemas import MqttHealthPayload, MqttPassagePayload
 
 
@@ -131,9 +131,17 @@ class MqttPublisher:
             retain=True,
         )
 
-        # Load credentials strictly from environment variables (never hardcoded in config.yaml)
-        username = os.environ.get(config.username_env, "").strip() if config.username_env else ""
-        password = os.environ.get(config.password_env, "") if config.password_env else ""
+        # Load credentials strictly from environment variables (or gitignored .env.field)
+        username = (
+            (os.environ.get(config.username_env, "").strip() or _read_env_field_value(config.username_env))
+            if config.username_env
+            else ""
+        )
+        password = (
+            (os.environ.get(config.password_env, "") or _read_env_field_value(config.password_env))
+            if config.password_env
+            else ""
+        )
         if username:
             self._client.username_pw_set(username, password or None)
 

@@ -225,6 +225,29 @@ class CameraConfigRequest(BaseModel):
     reconnect_delay_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
 
 
+class MqttSettingsRequest(BaseModel):
+    enabled: bool = False
+    broker_host: str = Field(default="localhost", min_length=1)
+    broker_port: int = Field(default=1883, ge=1, le=65535)
+    client_id: str = Field(default="axle-counter-camera-01", min_length=1)
+    technology: Technology = "camera-yolo"
+    topic_passages: str = Field(default="alstom/poc/axle-counter/camera-yolo/passages", min_length=1)
+    topic_health: str = Field(default="alstom/poc/axle-counter/camera-yolo/health", min_length=1)
+    publish_zero_axle: bool = False
+    tls_enabled: bool = False
+    tls_ca_certs: str = ""
+    username: str = ""
+    password: str = ""
+
+
+class EvalRunRequest(BaseModel):
+    manifest: str = Field(default="ground_truth_clips.yaml", min_length=1)
+    backend: Literal["yolo", "classical"] = "yolo"
+    weights: str = Field(default="models/eu_wheel_v2.pt", min_length=1)
+    tracker: str = Field(default="bytetrack.yaml")
+    conf: float = Field(default=0.3, gt=0.0, le=1.0)
+
+
 class HealthApiResponse(BaseModel):
     exists: bool
     heartbeat: dict[str, Any] | None = None
