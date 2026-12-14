@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+_URI_CRED_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:)([^@\s]+)(@)")
+
+
+def redact_uri_credentials(uri: str) -> str:
+    """Mask embedded password in RTSP/HTTP URLs before logging (e.g. rtsp://user:***@host/...)."""
+    return _URI_CRED_RE.sub(r"\1***\3", uri)
 
 
 @dataclass
@@ -136,6 +145,9 @@ class AppConfig:
             raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 
         src = SourceConfig(**raw.get("source", {}))
+        env_rtsp = os.environ.get("AXLE_RTSP_URI", "").strip()
+        if env_rtsp:
+            src.uri = env_rtsp
         rec = RecorderConfig(**raw.get("recorder", {}))
         roi = ROIConfig(**raw.get("roi", {}))
 

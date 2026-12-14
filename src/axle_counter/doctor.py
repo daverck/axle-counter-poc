@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2
 
-from axle_counter.models import AppConfig
+from axle_counter.models import AppConfig, redact_uri_credentials
 from axle_counter.recorder import get_clock_sync_status
 
 
@@ -46,18 +46,19 @@ def _check_roi(config: AppConfig) -> CheckResult:
 def _check_source(uri: str, *, skip_source: bool) -> CheckResult:
     if skip_source:
         return CheckResult("Video / RTSP Source", "SKIP", "Skipped via --skip-source")
+    safe_uri = redact_uri_credentials(uri)
     src: int | str = int(uri) if uri.isdigit() else uri
     cap = cv2.VideoCapture(src)
     try:
         if not cap.isOpened():
-            return CheckResult("Video / RTSP Source", "FAIL", f"Cannot open source: {uri}")
+            return CheckResult("Video / RTSP Source", "FAIL", f"Cannot open source: {safe_uri}")
         ok, frame = cap.read()
         if not ok or frame is None:
-            return CheckResult("Video / RTSP Source", "FAIL", f"Opened source but failed to read a frame: {uri}")
+            return CheckResult("Video / RTSP Source", "FAIL", f"Opened source but failed to read a frame: {safe_uri}")
         h, w = frame.shape[:2]
         fps = cap.get(cv2.CAP_PROP_FPS) or 0.0
         fps_str = f"{fps:.1f} FPS" if fps > 0 else "unknown FPS"
-        return CheckResult("Video / RTSP Source", "PASS", f"Opened {uri} ({w}x{h}, {fps_str})")
+        return CheckResult("Video / RTSP Source", "PASS", f"Opened {safe_uri} ({w}x{h}, {fps_str})")
     finally:
         cap.release()
 

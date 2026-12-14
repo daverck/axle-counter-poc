@@ -1285,6 +1285,19 @@ def test_studio_blocks_path_traversal_outside_output(tmp_path: Path, monkeypatch
         thread.join(timeout=3)
 
 
+def test_axle_rtsp_uri_env_override_and_redaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from axle_counter.models import redact_uri_credentials
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text("source:\n  uri: output/synth/train_01.mp4\n", encoding="utf-8")
+
+    monkeypatch.setenv("AXLE_RTSP_URI", "rtsp://admin:SuperSecret123@192.168.1.50:554/stream1")
+    cfg = AppConfig.from_yaml(cfg_path)
+    assert cfg.source.uri == "rtsp://admin:SuperSecret123@192.168.1.50:554/stream1"
+    assert redact_uri_credentials(cfg.source.uri) == "rtsp://admin:***@192.168.1.50:554/stream1"
+    assert redact_uri_credentials("output/clips/clip.mp4") == "output/clips/clip.mp4"
+
+
 
 
 

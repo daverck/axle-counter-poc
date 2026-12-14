@@ -19,7 +19,7 @@ from axle_counter.counter import (
     count_clip,
     write_passages_csv,
 )
-from axle_counter.models import AppConfig, PassageEvent
+from axle_counter.models import AppConfig, PassageEvent, redact_uri_credentials
 from axle_counter.mqtt_client import MqttPublisher
 from axle_counter.recorder import RingBufferRecorder, get_clock_sync_status
 
@@ -271,7 +271,7 @@ def run_watch(
         else "mqtt=off"
     )
     print(
-        f"[watch] Recording from {source_uri or config.source.uri} (backend={chosen_backend}, "
+        f"[watch] Recording from {redact_uri_credentials(source_uri or config.source.uri)} (backend={chosen_backend}, "
         f"disk_guard={config.watch.max_disk_usage_percent}%, {mqtt_desc}). Press Ctrl+C to stop.",
         flush=True,
     )
