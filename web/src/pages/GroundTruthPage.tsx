@@ -56,7 +56,30 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
   });
   const [videoWidth, setVideoWidth] = useState<number>(1280);
   const [hysteresisPx, setHysteresisPx] = useState<number>(16);
+  const [lineFlash, setLineFlash] = useState<boolean>(false);
+  const flashTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const incrementAxles = useCallback(() => {
+    setGtAxles((c) => c + 1);
+    setLineFlash(true);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      setLineFlash(false);
+      flashTimerRef.current = null;
+    }, 180);
+  }, []);
+
+  const stepFrame = useCallback((deltaFrames: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (!vid.paused) vid.pause();
+    const stepSec = deltaFrames / 30;
+    const maxT = Number.isFinite(vid.duration) ? vid.duration : vid.currentTime + Math.max(0, stepSec);
+    vid.currentTime = Math.max(0, Math.min(maxT, vid.currentTime + stepSec));
+  }, []);
 
   // 1-Click Eval Benchmark state
   const [evalWeights, setEvalWeights] = useState('models/eu_wheel_v2.pt');
@@ -145,7 +168,13 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
         if (document.activeElement instanceof HTMLVideoElement) {
           document.activeElement.blur();
         }
-        setGtAxles((c) => c + 1);
+        incrementAxles();
+      } else if (e.key === ',') {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (e.key === '.') {
+        e.preventDefault();
+        stepFrame(1);
       } else if (e.key === 'Backspace' || e.key === '-') {
         e.preventDefault();
         e.stopPropagation();
@@ -179,7 +208,7 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [saveGroundTruth]);
+  }, [incrementAxles, saveGroundTruth, stepFrame]);
 
   const runEvalBenchmark = useCallback(async () => {
     setEvalRunning(true);
@@ -329,9 +358,28 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
             className="primary"
             aria-label="Increase axle count"
             title="Increase (+1 / Space)"
-            onClick={() => setGtAxles((c) => c + 1)}
+            onClick={incrementAxles}
           >
             +1 (Space)
+          </button>
+        </div>
+
+        <div className="toggle-group" role="group" aria-label="Single-frame step">
+          <button
+            type="button"
+            className="toggle-btn"
+            title="Step back 1 frame (,)"
+            onClick={() => stepFrame(-1)}
+          >
+            ‹ -1f
+          </button>
+          <button
+            type="button"
+            className="toggle-btn"
+            title="Step forward 1 frame (.)"
+            onClick={() => stepFrame(1)}
+          >
+            +1f ›
           </button>
         </div>
 
@@ -425,7 +473,10 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
                         }}
                       />
                     )}
-                    <div className="gt-center-line" style={{ left: `${lineRelPct.toFixed(2)}%` }} />
+                    <div
+                      className={`gt-center-line${lineFlash ? ' flash' : ''}`}
+                      style={{ left: `${lineRelPct.toFixed(2)}%` }}
+                    />
                   </div>
                 </div>
               );
@@ -541,8 +592,8 @@ export function GroundTruthPage({ onNavigate, onToast, onOpenShortcuts }: Ground
 
       <footer className="studio-footer">
         <div>
-          <b>K:</b> Play / Pause &nbsp;|&nbsp; <b>Space / +:</b> +1 Axle &nbsp;|&nbsp; <b>Backspace / -:</b> −1
-          &nbsp;|&nbsp; <b>0:</b> Reset &nbsp;|&nbsp; <b>Enter:</b> Save to ground_truth_clips.yaml
+          <b>K:</b> Play / Pause &nbsp;|&nbsp; <b>, / .:</b> Step ±1 frame &nbsp;|&nbsp; <b>Space / +:</b> +1 Axle
+          &nbsp;|&nbsp; <b>Backspace / -:</b> −1 &nbsp;|&nbsp; <b>0:</b> Reset &nbsp;|&nbsp; <b>Enter:</b> Save
         </div>
         <div>{selectedVideo}</div>
       </footer>

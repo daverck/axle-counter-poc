@@ -928,6 +928,14 @@ kbd {
   width: 2px;
   background: #facc15;
   transform: translateX(-1px);
+  transition: width 0.08s ease-out, background 0.08s ease-out, box-shadow 0.08s ease-out;
+}
+
+.gt-center-line.flash {
+  width: 5px;
+  background: #4ade80;
+  box-shadow: 0 0 18px 4px rgba(74, 222, 128, 0.9);
+  transform: translateX(-2.5px);
 }
 
 .gt-count-pill {
