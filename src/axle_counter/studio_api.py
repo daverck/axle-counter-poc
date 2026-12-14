@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import mimetypes
+import os
 import shutil
 import socket
 import subprocess
@@ -14,6 +16,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import cv2
 import uvicorn
@@ -22,7 +25,9 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from axle_counter.compare import compare_csvs
+from axle_counter.models import AppConfig, redact_uri_credentials
 from axle_counter.schemas import (
+    CameraConfigRequest,
     HealthApiResponse,
     SaveGroundTruthRequest,
     SaveLabelsRequest,
@@ -115,6 +120,59 @@ def _resolve_within_roots(raw_path: str, allowed_roots: list[Path]) -> Path | No
         except ValueError:
             continue
     return None
+
+
+def _compose_camera_uri(uri: str, username: str = "", password: str = "") -> str:
+    raw = uri.strip()
+    if not raw or "://" not in raw:
+        return raw
+    parts = urlsplit(raw)
+    host = parts.hostname or ""
+    if not host:
+        return raw
+    port_part = f":{parts.port}" if parts.port else ""
+    user = username.strip() or (parts.username or "")
+    pwd = password if password != "" else (parts.password or "")
+    if user:
+        userinfo = f"{quote(user, safe='')}:{quote(pwd, safe='')}@" if pwd else f"{quote(user, safe='')}@"
+    else:
+        userinfo = ""
+    netloc = f"{userinfo}{host}{port_part}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def _strip_uri_credentials(uri: str) -> tuple[str, str, bool]:
+    """Return (uri_without_userinfo, username, has_password)."""
+    raw = uri.strip()
+    if "://" not in raw:
+        return raw, "", False
+    parts = urlsplit(raw)
+    host = parts.hostname or ""
+    if not host:
+        return raw, "", False
+    port_part = f":{parts.port}" if parts.port else ""
+    clean = urlunsplit((parts.scheme, f"{host}{port_part}", parts.path, parts.query, parts.fragment))
+    return clean, parts.username or "", bool(parts.password)
+
+
+def _write_env_field_key(key: str, value: str | None, env_file: Path = Path(".env.field")) -> None:
+    lines: list[str] = []
+    if env_file.exists():
+        for ln in env_file.read_text(encoding="utf-8").splitlines():
+            if ln.strip().startswith(f"{key}="):
+                continue
+            lines.append(ln)
+    if value is not None:
+        lines.append(f"{key}={value}")
+    if lines:
+        env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if sys.platform != "win32":
+            try:
+                os.chmod(env_file, 0o600)
+            except OSError:
+                pass
+    elif env_file.exists():
+        env_file.unlink(missing_ok=True)
 
 
 def _render_spa_html(standalone_roi: bool = False, field_mode: bool = False) -> Response:
@@ -369,6 +427,109 @@ def create_studio_app(
             raise HTTPException(status_code=404, detail="Video clip not found")
         playable = _ensure_web_playable(vpath)
         return FileResponse(path=str(playable), media_type="video/mp4")
+
+    # --- Camera / RTSP Configuration Endpoints ---
+
+    @app.get("/api/camera/config", tags=["Camera"])
+    def get_camera_config() -> dict[str, Any]:
+        """Return current camera source configuration with password redacted."""
+        cfg = AppConfig.from_yaml("config.yaml")
+        env_set = bool(os.environ.get("AXLE_RTSP_URI", "").strip())
+        env_file_exists = Path(".env.field").exists() and "AXLE_RTSP_URI=" in Path(".env.field").read_text(
+            encoding="utf-8"
+        )
+        source_origin = "env" if env_set else (".env.field" if env_file_exists else "config.yaml")
+        clean_uri, username, has_password = _strip_uri_credentials(cfg.source.uri)
+        return {
+            "uri": clean_uri,
+            "redacted_uri": redact_uri_credentials(cfg.source.uri),
+            "username": username,
+            "has_password": has_password,
+            "fps": cfg.source.fps,
+            "reconnect_delay_seconds": cfg.source.reconnect_delay_seconds,
+            "source_origin": source_origin,
+        }
+
+    @app.post("/api/camera/save", tags=["Camera"])
+    def save_camera_config(payload: CameraConfigRequest) -> dict[str, Any]:
+        """Save camera FPS/reconnect to config.yaml and store RTSP credentials safely in gitignored .env.field."""
+        cfg_p = Path("config.yaml")
+        raw = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) if cfg_p.exists() else {}
+        raw = raw or {}
+        src_cfg = dict(raw.get("source") or {})
+        src_cfg["fps"] = float(payload.fps)
+        src_cfg["reconnect_delay_seconds"] = float(payload.reconnect_delay_seconds)
+
+        # Preserve existing password if user left password blank while updating host/fps
+        existing_cfg = AppConfig.from_yaml(cfg_p)
+        existing_parts = urlsplit(existing_cfg.source.uri) if "://" in existing_cfg.source.uri else None
+        effective_pwd = payload.password
+        if not effective_pwd and payload.username and existing_parts and existing_parts.password:
+            effective_pwd = existing_parts.password
+
+        composed = _compose_camera_uri(payload.uri, payload.username, effective_pwd)
+        has_secret = bool(effective_pwd) or ("://" in composed and "@" in composed)
+
+        if has_secret or composed.lower().startswith("rtsp://"):
+            _write_env_field_key("AXLE_RTSP_URI", composed)
+            os.environ["AXLE_RTSP_URI"] = composed
+            saved_where = ".env.field (gitignored)"
+        else:
+            src_cfg["uri"] = composed
+            _write_env_field_key("AXLE_RTSP_URI", None)
+            os.environ.pop("AXLE_RTSP_URI", None)
+            saved_where = str(cfg_p)
+
+        raw["source"] = src_cfg
+        cfg_p.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+        return {
+            "ok": True,
+            "redacted_uri": redact_uri_credentials(composed),
+            "saved_to": saved_where,
+            "fps": payload.fps,
+            "reconnect_delay_seconds": payload.reconnect_delay_seconds,
+        }
+
+    @app.post("/api/camera/test", tags=["Camera"])
+    def test_camera_connection(payload: CameraConfigRequest) -> dict[str, Any]:
+        """Open the camera/RTSP URI, grab one live frame, and return a base64 JPEG preview."""
+        existing_cfg = AppConfig.from_yaml("config.yaml")
+        existing_parts = urlsplit(existing_cfg.source.uri) if "://" in existing_cfg.source.uri else None
+        effective_pwd = payload.password
+        if not effective_pwd and payload.username and existing_parts and existing_parts.password:
+            effective_pwd = existing_parts.password
+
+        composed = _compose_camera_uri(payload.uri, payload.username, effective_pwd)
+        safe_uri = redact_uri_credentials(composed)
+        src: int | str = int(composed) if composed.isdigit() else composed
+        cap = cv2.VideoCapture(src)
+        try:
+            if not cap.isOpened():
+                return {"ok": False, "error": f"Unable to open camera source: {safe_uri}"}
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                return {"ok": False, "error": f"Connected to {safe_uri}, but could not read a frame"}
+            h, w = frame.shape[:2]
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            if w > 640:
+                scale = 640.0 / float(w)
+                preview = cv2.resize(frame, (640, max(1, int(round(h * scale)))))
+            else:
+                preview = frame
+            ok_enc, buf = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            if not ok_enc:
+                return {"ok": False, "error": "Captured frame but JPEG encoding failed"}
+            b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+            return {
+                "ok": True,
+                "redacted_uri": safe_uri,
+                "width": w,
+                "height": h,
+                "fps": round(fps, 1),
+                "snapshot_data_url": f"data:image/jpeg;base64,{b64}",
+            }
+        finally:
+            cap.release()
 
     # --- ROI Picker Endpoints ---
 

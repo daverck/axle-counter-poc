@@ -13,3 +13,5 @@ weights/
 *.mp4
 *.avi
 web/node_modules/
+.env.field
+config.field.yaml

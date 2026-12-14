@@ -1298,6 +1298,73 @@ def test_axle_rtsp_uri_env_override_and_redaction(tmp_path: Path, monkeypatch: p
     assert redact_uri_credentials("output/clips/clip.mp4") == "output/clips/clip.mp4"
 
 
+def test_studio_camera_config_save_redacts_password_and_tests_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    import threading
+    from urllib.request import ProxyHandler, Request, build_opener
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AXLE_RTSP_URI", raising=False)
+    (tmp_path / "config.yaml").write_text("source:\n  uri: output/synth/train_01.mp4\n  fps: 30.0\n", encoding="utf-8")
+
+    sample_clip = tmp_path / "cam_test.mp4"
+    generate_synthetic_clip(
+        SynthTrainSpec(name="cam_snap", num_axles=4, direction="L->R", speed_px_per_frame=12.0),
+        sample_clip,
+    )
+
+    opener = build_opener(ProxyHandler({}))
+    server, _ = create_labeler_server(tmp_path / "no_ds", port=0, field_mode=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        # 1. Save RTSP credentials -> must store in .env.field, never in config.yaml, and redact response
+        save_body = json.dumps(
+            {
+                "uri": "rtsp://192.168.1.50:554/stream1",
+                "username": "alstom",
+                "password": "TopSecretPassword",
+                "fps": 60,
+                "reconnect_delay_seconds": 3.0,
+            }
+        ).encode("utf-8")
+        req = Request(f"{base}/api/camera/save", data=save_body, headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req) as r:
+            saved = json.loads(r.read().decode("utf-8"))
+        assert saved["ok"] is True
+        assert "TopSecretPassword" not in saved["redacted_uri"]
+        assert saved["redacted_uri"] == "rtsp://alstom:***@192.168.1.50:554/stream1"
+        assert "TopSecretPassword" not in (tmp_path / "config.yaml").read_text(encoding="utf-8")
+        assert "AXLE_RTSP_URI=rtsp://alstom:TopSecretPassword@192.168.1.50:554/stream1" in (
+            tmp_path / ".env.field"
+        ).read_text(encoding="utf-8")
+
+        # 2. GET /api/camera/config must never expose raw password
+        with opener.open(f"{base}/api/camera/config") as r:
+            cfg_resp = json.loads(r.read().decode("utf-8"))
+        assert cfg_resp["username"] == "alstom"
+        assert cfg_resp["has_password"] is True
+        assert "TopSecretPassword" not in json.dumps(cfg_resp)
+
+        # 3. POST /api/camera/test grabs a real frame and returns base64 JPEG preview
+        test_body = json.dumps({"uri": str(sample_clip)}).encode("utf-8")
+        req_t = Request(f"{base}/api/camera/test", data=test_body, headers={"Content-Type": "application/json"}, method="POST")
+        with opener.open(req_t) as r:
+            test_resp = json.loads(r.read().decode("utf-8"))
+        assert test_resp["ok"] is True
+        assert test_resp["width"] == 640
+        assert test_resp["snapshot_data_url"].startswith("data:image/jpeg;base64,")
+    finally:
+        monkeypatch.delenv("AXLE_RTSP_URI", raising=False)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 
 
 

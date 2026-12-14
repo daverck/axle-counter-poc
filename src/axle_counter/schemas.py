@@ -217,6 +217,14 @@ class SaveGroundTruthRequest(BaseModel):
     enabled: bool = True
 
 
+class CameraConfigRequest(BaseModel):
+    uri: str = Field(min_length=1, description="RTSP URL (without or with credentials), webcam index, or clip path.")
+    username: str = Field(default="", description="Optional RTSP username (merged into URI & stored in .env.field).")
+    password: str = Field(default="", description="Optional RTSP password (stored only in gitignored .env.field).")
+    fps: float = Field(default=30.0, gt=0.0, le=240.0)
+    reconnect_delay_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
+
+
 class HealthApiResponse(BaseModel):
     exists: bool
     heartbeat: dict[str, Any] | None = None

@@ -18,6 +18,19 @@ def redact_uri_credentials(uri: str) -> str:
     return _URI_CRED_RE.sub(r"\1***\3", uri)
 
 
+def _read_env_field_value(key: str, env_file: Path = Path(".env.field")) -> str:
+    if not env_file.exists():
+        return ""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, _, v = s.partition("=")
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return ""
+
+
 @dataclass
 class SourceConfig:
     uri: str = "output/synth/train_01.mp4"
@@ -145,7 +158,7 @@ class AppConfig:
             raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
 
         src = SourceConfig(**raw.get("source", {}))
-        env_rtsp = os.environ.get("AXLE_RTSP_URI", "").strip()
+        env_rtsp = os.environ.get("AXLE_RTSP_URI", "").strip() or _read_env_field_value("AXLE_RTSP_URI")
         if env_rtsp:
             src.uri = env_rtsp
         rec = RecorderConfig(**raw.get("recorder", {}))
